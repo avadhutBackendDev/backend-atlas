@@ -50,4 +50,4 @@ Add an entry to `tracks` in `src/navigation.ts`, give it an icon in `src/compone
 
 ## License
 
-The site template is a commercial Tailwind Plus product (see `LICENSE.md`). Keep this repository **private**: the license does not allow redistributing the template's source.
+The notes content is my own. The site's UI is built on a commercial Tailwind Plus template (see `LICENSE.md`), used here as part of an open-source end product as that license permits. The template itself is not offered for reuse: please don't copy the UI code out of this repository into other projects.
