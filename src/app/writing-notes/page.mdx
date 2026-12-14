@@ -1,0 +1,121 @@
+export const metadata = {
+  title: 'Writing Notes',
+  description:
+    'How to add a new note to Backend Atlas and which components are available inside MDX.',
+}
+
+# Writing notes
+
+Every note is a single `page.mdx` file. This page is the cheat sheet for adding one and for the components you can use inside it. {{ className: 'lead' }}
+
+## Add a new note
+
+Run the scaffolding script with the track, a URL slug and a title. It creates the page from `templates/note-template.mdx` and prints the line to paste into the sidebar config.
+
+```bash
+npm run new-note -- java collections "Collections Framework"
+npm run new-note -- node streams "Streams"
+npm run new-note -- system-design caching "Caching"
+```
+
+Then open `src/navigation.ts` and add the printed `{ title, href }` entry to a group in that track. Groups are just sidebar headings, so create a new one whenever a topic grows.
+
+<Note>
+  The URL is the folder path: `src/app/java/collections/page.mdx` is served at
+  `/java/collections`. Search picks up new pages automatically.
+</Note>
+
+## Page anatomy
+
+- `export const metadata` sets the browser title and description.
+- The first `#` heading is the page title. Add `{{ className: 'lead' }}` after the first paragraph to style it as the summary.
+- Every `##` heading becomes an anchor in the sidebar under the current page.
+
+## Callouts
+
+Use `<Note>` for anything you'd want to see again in a quick revision pass.
+
+```mdx
+<Note>
+  `HashMap` is not thread-safe. Use `ConcurrentHashMap` for shared state.
+</Note>
+```
+
+<Note>
+  `HashMap` is not thread-safe. Use `ConcurrentHashMap` for shared state.
+</Note>
+
+## Code
+
+Fenced code blocks get syntax highlighting and a copy button. Give a block a title with `{{ title: 'Name' }}`.
+
+```java {{ title: 'Hello.java' }}
+public class Hello {
+  public static void main(String[] args) {
+    System.out.println("Hello, Atlas");
+  }
+}
+```
+
+To compare the same idea across languages, wrap blocks in `<CodeGroup>`, which renders them as tabs. Add `tag` and `label` for an HTTP-style header.
+
+<CodeGroup title="Read a file">
+
+```java
+String text = Files.readString(Path.of("notes.txt"));
+```
+
+```js
+const text = await fs.promises.readFile('notes.txt', 'utf8')
+```
+
+</CodeGroup>
+
+## Two-column layout
+
+`<Row>` with two `<Col>` children puts explanation on the left and code on the right. `<Col sticky>` keeps the code visible while you scroll.
+
+<Row>
+  <Col>
+
+    Explanation goes in the first column. Keep it short; this layout works best for one concept and its example.
+
+    <Properties>
+      <Property name="key" type="string">
+        Use Properties to describe fields, config options or method parameters.
+      </Property>
+      <Property name="ttl" type="number">
+        Time to live, in seconds.
+      </Property>
+    </Properties>
+
+  </Col>
+  <Col sticky>
+
+    ```json {{ title: 'Example' }}
+    { "key": "user:42", "ttl": 300 }
+    ```
+
+  </Col>
+</Row>
+
+## Buttons and links
+
+Normal Markdown links work: [back to the introduction](/). For a call to action, use a button:
+
+<div className="not-prose">
+  <Button href="/system-design" variant="text" arrow="right">
+    <>Open the System Design track</>
+  </Button>
+</div>
+
+## Tables and diagrams
+
+GitHub-flavoured Markdown tables are supported.
+
+| Structure | Lookup   | Insert   | Ordered |
+| --------- | -------- | -------- | ------- |
+| HashMap   | O(1) avg | O(1) avg | No      |
+| TreeMap   | O(log n) | O(log n) | Yes     |
+
+For diagrams, put an image in `public/images/<track>/` and reference it as `![Alt text](/images/<track>/file.png)`.

@@ -1,0 +1,77 @@
+export const metadata = {
+  title: 'OOP Fundamentals',
+  description:
+    'The four pillars of object-oriented programming in Java, with examples and interview questions.',
+}
+
+# OOP Fundamentals
+
+Object-oriented programming groups data and the behaviour that operates on it into objects. Java builds on four pillars: encapsulation, inheritance, polymorphism and abstraction. {{ className: 'lead' }}
+
+## Encapsulation
+
+Keep fields `private` and expose behaviour through methods, so the object controls its own state and can enforce rules.
+
+```java {{ title: 'BankAccount.java' }}
+public class BankAccount {
+  private long balance;
+
+  public void deposit(long amount) {
+    if (amount <= 0) throw new IllegalArgumentException("amount must be positive");
+    balance += amount;
+  }
+
+  public long getBalance() {
+    return balance;
+  }
+}
+```
+
+## Inheritance
+
+A subclass reuses and extends a parent with `extends`. Java allows only one parent class, but any number of interfaces.
+
+```java
+class Animal {
+  void speak() { System.out.println("..."); }
+}
+
+class Dog extends Animal {
+  @Override
+  void speak() { System.out.println("Woof"); }
+}
+```
+
+<Note>
+  Prefer composition over inheritance when the relationship is "has-a" rather
+  than "is-a". Deep hierarchies are hard to change.
+</Note>
+
+## Polymorphism
+
+One reference type, many runtime behaviours.
+
+- **Compile-time** (static): method overloading, resolved by the compiler from the argument types.
+- **Runtime** (dynamic): method overriding, resolved by the JVM from the actual object type.
+
+```java
+Animal a = new Dog();
+a.speak(); // "Woof": the Dog override is chosen at runtime
+```
+
+## Abstraction
+
+Expose *what* an object does and hide *how*. Use an `interface` for a capability many unrelated classes can share, and an `abstract class` for a base with shared state or code.
+
+| | Interface | Abstract class |
+| --- | --- | --- |
+| Multiple inheritance | Yes | No |
+| Fields | `public static final` only | Any |
+| Constructors | No | Yes |
+| Methods | Abstract, `default`, `static`, `private` | Any |
+
+## Interview questions
+
+- Why doesn't Java support multiple inheritance of classes? *(The diamond problem: ambiguous method resolution.)*
+- Can you override a `static` method? *(No. Redeclaring it hides the parent's method; it is not polymorphic.)*
+- What is the difference between overloading and overriding?

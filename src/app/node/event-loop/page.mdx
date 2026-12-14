@@ -1,0 +1,73 @@
+export const metadata = {
+  title: 'The Event Loop',
+  description:
+    'How Node.js runs asynchronous code on a single thread: event loop phases, microtasks and common interview questions.',
+}
+
+# The Event Loop
+
+Node.js runs your JavaScript on a single thread. The event loop, provided by libuv, lets that one thread handle thousands of concurrent I/O operations by never waiting on them. {{ className: 'lead' }}
+
+## The phases
+
+Each turn of the loop walks through these phases in order. Each phase has a queue of callbacks to run.
+
+1. **timers**: callbacks from `setTimeout` and `setInterval` whose time has passed.
+2. **pending callbacks**: some system-level I/O callbacks deferred from the previous turn.
+3. **poll**: retrieve new I/O events and run their callbacks. The loop waits here when there is nothing else to do.
+4. **check**: `setImmediate` callbacks.
+5. **close callbacks**: for example, `socket.on('close')`.
+
+## Microtasks
+
+Between each callback, Node drains two microtask queues, in this order:
+
+1. The `process.nextTick` queue.
+2. The promise queue (`.then`, `await` continuations, `queueMicrotask`).
+
+<CodeGroup title="Execution order">
+
+```js {{ title: 'order.js' }}
+console.log('1: sync')
+
+setTimeout(() => console.log('5: timeout'), 0)
+setImmediate(() => console.log('6: immediate'))
+
+Promise.resolve().then(() => console.log('4: promise'))
+process.nextTick(() => console.log('3: nextTick'))
+
+console.log('2: sync')
+```
+
+```bash {{ title: 'Output' }}
+1: sync
+2: sync
+3: nextTick
+4: promise
+5: timeout
+6: immediate
+```
+
+</CodeGroup>
+
+<Note>
+  At the top level of the main module, the order of `setTimeout(fn, 0)` and
+  `setImmediate` is not guaranteed. Inside an I/O callback, `setImmediate` always
+  runs first.
+</Note>
+
+## Blocking the loop
+
+CPU-heavy work (large JSON parsing, crypto, image processing, tight loops) blocks every other request. Options:
+
+- Move it to `worker_threads`.
+- Split it into chunks and yield with `setImmediate`.
+- Offload it to a separate service or job queue.
+
+File system, DNS lookups and some crypto calls already run on libuv's thread pool (4 threads by default, set with `UV_THREADPOOL_SIZE`).
+
+## Interview questions
+
+- Is Node.js single-threaded? *(Your JavaScript is; libuv uses a thread pool for some I/O.)*
+- What is the difference between `process.nextTick` and `setImmediate`?
+- How would you find out what is blocking the event loop in production?

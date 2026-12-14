@@ -1,0 +1,77 @@
+export const metadata = {
+  title: 'Load Balancing',
+  description:
+    'How load balancers spread traffic across servers: L4 vs L7, algorithms, health checks and trade-offs.',
+}
+
+# Load Balancing
+
+A load balancer sits in front of a group of servers and spreads incoming requests across them, so no single server is overwhelmed and a failed server can be taken out of rotation. {{ className: 'lead' }}
+
+## Why it matters
+
+- **Scalability**: add servers behind the balancer to handle more traffic.
+- **Availability**: health checks remove unhealthy servers automatically.
+- **Zero-downtime deploys**: drain one server at a time while the rest keep serving.
+
+## L4 vs L7
+
+| | Layer 4 (transport) | Layer 7 (application) |
+| --- | --- | --- |
+| Routes on | IP address and port | URL path, headers, cookies |
+| Sees the request | No, only TCP/UDP packets | Yes, the full HTTP request |
+| Speed | Faster | Slower, but smarter |
+| Examples | AWS NLB, HAProxy (TCP mode) | AWS ALB, NGINX, Envoy |
+
+## Algorithms
+
+<Properties>
+  <Property name="Round robin" type="static">
+    Each server in turn. Simple; assumes servers and requests are similar.
+  </Property>
+  <Property name="Weighted round robin" type="static">
+    Bigger servers get proportionally more requests.
+  </Property>
+  <Property name="Least connections" type="dynamic">
+    Send to the server with the fewest open connections. Good for long-lived
+    or uneven requests.
+  </Property>
+  <Property name="IP hash" type="static">
+    Hash the client IP to pick a server, so a client keeps hitting the same
+    one (sticky sessions).
+  </Property>
+  <Property name="Consistent hashing" type="static">
+    Adding or removing a server only remaps a small share of keys. Used in
+    front of caches.
+  </Property>
+</Properties>
+
+## Health checks
+
+The balancer pings each server (for example, `GET /health` every 10 seconds). After a set number of failures the server is removed; after a set number of successes it is added back.
+
+```nginx {{ title: 'nginx.conf' }}
+upstream api {
+  least_conn;
+  server 10.0.0.1:8080 max_fails=3 fail_timeout=30s;
+  server 10.0.0.2:8080 max_fails=3 fail_timeout=30s;
+}
+
+server {
+  listen 80;
+  location / {
+    proxy_pass http://api;
+  }
+}
+```
+
+<Note>
+  The load balancer itself can become a single point of failure. Run it as an
+  active-passive pair with a floating IP, or use a managed service.
+</Note>
+
+## Interview questions
+
+- When would you choose L4 over L7?
+- How do sticky sessions affect scaling, and how do you avoid needing them? *(Keep session state in Redis or in a token.)*
+- How does a load balancer differ from a reverse proxy and an API gateway?

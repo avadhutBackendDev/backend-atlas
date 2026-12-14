@@ -1,0 +1,43 @@
+import { HeroPattern } from '@/components/HeroPattern'
+import { Tracks } from '@/components/Tracks'
+
+export const metadata = {
+  title: 'Backend Atlas',
+  description:
+    'Personal backend engineering notes: Java & Spring Boot, Node.js & Express, and System Design.',
+}
+
+export const sections = [
+  { title: 'How these notes work', id: 'how-these-notes-work' },
+  { title: 'Tracks', id: 'tracks' },
+]
+
+<HeroPattern />
+
+# Backend Atlas
+
+A personal map of backend engineering: language internals, frameworks, and the system design ideas that tie them together. Written for revision and interview prep, kept short and searchable. {{ className: 'lead' }}
+
+<div className="not-prose mt-6 mb-16 flex flex-wrap gap-3">
+  <Button href="/java" arrow="right">
+    <>Java & Spring Boot</>
+  </Button>
+  <Button href="/node" variant="outline">
+    <>Node.js & Express</>
+  </Button>
+  <Button href="/system-design" variant="outline">
+    <>System Design</>
+  </Button>
+</div>
+
+## How these notes work
+
+Each track has its own sidebar. Every note follows the same shape: a one-line summary, the core idea, code, the trade-offs, and the questions an interviewer is likely to ask. Press <kbd>Ctrl</kbd> + <kbd>K</kbd> anywhere to search all notes. {{ className: 'lead' }}
+
+<div className="not-prose">
+  <Button href="/writing-notes" variant="text" arrow="right">
+    <>How to write a new note</>
+  </Button>
+</div>
+
+<Tracks />
