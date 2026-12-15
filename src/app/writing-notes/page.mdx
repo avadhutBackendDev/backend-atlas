@@ -31,6 +31,20 @@ Then open `src/navigation.ts` and add the printed `{ title, href }` entry to a g
 - The first `#` heading is the page title. Add `{{ className: 'lead' }}` after the first paragraph to style it as the summary.
 - Every `##` heading becomes an anchor in the sidebar under the current page.
 
+## Heading levels
+
+The page title is the single `#` heading. Use `##` to `######` for sections; every level appears in the **On this page** panel, indented one step per level, and long headings are shortened with "…" (hover to see the full text).
+
+### A level 3 heading (###)
+
+#### A level 4 heading (####)
+
+##### A level 5 heading (#####)
+
+###### A level 6 heading (######)
+
+### A deliberately long level 3 heading to show how titles that do not fit on one line are truncated
+
 ## Callouts
 
 Use `<Note>` for anything you'd want to see again in a quick revision pass.

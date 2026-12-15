@@ -60,7 +60,8 @@ export const useRightPanelStore = create<RightPanelState>()((set, get) => ({
 interface TocItem {
   id: string
   title: string
-  level: 2 | 3
+  /** Heading level: 2 (##) to 6 (######). The page title (#) is not listed. */
+  level: number
 }
 
 /** Offset from the top of the viewport at which a heading counts as "current". */
@@ -75,13 +76,13 @@ function OnThisPage() {
   useEffect(() => {
     let frame = requestAnimationFrame(() => {
       let headings = document.querySelectorAll<HTMLHeadingElement>(
-        '#main-content :is(h2, h3)[id]',
+        '#main-content :is(h2, h3, h4, h5, h6)[id]',
       )
       setItems(
         Array.from(headings).map((heading) => ({
           id: heading.id,
           title: heading.textContent?.trim() ?? '',
-          level: heading.tagName === 'H3' ? 3 : 2,
+          level: Number(heading.tagName.slice(1)),
         })),
       )
     })
@@ -132,10 +133,13 @@ function OnThisPage() {
     )
   }
 
+  // Indent relative to the shallowest heading on the page, one step per level.
+  let minLevel = Math.min(...items.map((item) => item.level))
+
   return (
     <ul
       role="list"
-      className="border-l border-zinc-900/10 dark:border-white/10"
+      className="space-y-0.5 border-l border-zinc-900/10 dark:border-white/10"
     >
       {items.map((item) => {
         let active = item.id === activeId
@@ -143,13 +147,16 @@ function OnThisPage() {
           <li key={item.id}>
             <a
               href={`#${item.id}`}
+              title={item.title}
               aria-current={active ? 'location' : undefined}
+              style={{
+                paddingLeft: `${1 + (item.level - minLevel) * 0.875}rem`,
+              }}
               className={clsx(
-                '-ml-px block border-l py-1 pr-2 text-sm/5 transition',
-                item.level === 3 ? 'pl-7' : 'pl-4',
+                '-ml-px block truncate border-l py-1 pr-2 text-sm/6 transition-colors',
                 active
-                  ? 'border-emerald-500 font-medium text-emerald-600 dark:text-emerald-400'
-                  : 'border-transparent text-zinc-600 hover:border-zinc-400 hover:text-zinc-900 dark:text-zinc-400 dark:hover:text-white',
+                  ? 'border-zinc-900 font-semibold text-zinc-900 dark:border-white dark:text-white'
+                  : 'border-transparent text-zinc-500 hover:text-zinc-900 dark:text-zinc-400 dark:hover:text-zinc-200',
               )}
             >
               {item.title}
@@ -235,13 +242,13 @@ export function RightPanel() {
     <aside
       aria-label="Page tools"
       className={clsx(
-        'fixed top-14 right-0 bottom-0 z-20 hidden w-64 flex-col border-l border-zinc-900/10 bg-white transition-transform duration-200 xl:flex 2xl:w-72 dark:border-white/10 dark:bg-zinc-900',
+        'fixed top-14 right-0 bottom-0 z-20 hidden w-72 flex-col border-l border-zinc-900/10 bg-white transition-transform duration-200 xl:flex 2xl:w-80 dark:border-white/10 dark:bg-zinc-900',
         isOpen ? 'translate-x-0' : 'translate-x-full',
       )}
       inert={!isOpen}
     >
-      <div className="flex h-12 flex-none items-center justify-between gap-2 border-b border-zinc-900/5 px-3 dark:border-white/5">
-        <div role="tablist" className="flex items-center gap-1">
+      <div className="flex flex-none items-center justify-between gap-2 px-6 pt-8 pb-4">
+        <div role="tablist" className="flex min-w-0 items-center gap-3">
           {panels.map((p) => {
             let selected = p.id === panel.id
             return (
@@ -253,10 +260,10 @@ export function RightPanel() {
                 title={p.title}
                 onClick={() => setActivePanel(p.id)}
                 className={clsx(
-                  'flex items-center gap-2 rounded-md px-2 py-1 text-xs font-semibold transition',
+                  'flex items-center gap-2.5 text-sm font-medium transition-colors',
                   selected
-                    ? 'bg-zinc-900/5 text-zinc-900 dark:bg-white/5 dark:text-white'
-                    : 'text-zinc-500 hover:text-zinc-900 dark:text-zinc-400 dark:hover:text-white',
+                    ? 'text-zinc-700 dark:text-zinc-300'
+                    : 'text-zinc-400 hover:text-zinc-700 dark:text-zinc-500 dark:hover:text-zinc-300',
                 )}
               >
                 <p.icon className="size-4 fill-none stroke-current" />
@@ -288,7 +295,7 @@ export function RightPanel() {
           </svg>
         </button>
       </div>
-      <div role="tabpanel" className="flex-auto overflow-y-auto px-3 py-4">
+      <div role="tabpanel" className="flex-auto overflow-y-auto px-6 pb-8">
         <panel.Component />
       </div>
     </aside>

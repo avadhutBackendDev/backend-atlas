@@ -42,7 +42,7 @@ export function Layout({
         <div
           className={clsx(
             'relative flex h-full flex-col px-4 pt-14 transition-[padding] duration-200 sm:px-6 lg:px-8',
-            rightPanelOpen && 'xl:pr-72 2xl:pr-80',
+            rightPanelOpen && 'xl:pr-80 2xl:pr-88',
           )}
         >
           <main id="main-content" className="flex-auto">
