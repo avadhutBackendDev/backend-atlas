@@ -1,0 +1,207 @@
+export const metadata = {
+  title: "Backend Scaling and Performance Engineering: Part 1",
+  description: "Building the mental models — latency, utilization, and bottlenecks — before reaching for any specific scaling technique",
+}
+
+# Backend Scaling and Performance Engineering: Part 1
+
+Building the mental models — latency, utilization, and bottlenecks — before reaching for any specific scaling technique {{ className: 'lead' }}
+
+## Introduction
+
+Scaling and performance are widely used buzzwords that mean different things in different contexts (browser performance, network performance, infrastructure performance). This note stays scoped to backend engineering, and deliberately builds up from first principles — what "fast" even means, how systems behave under load, where bottlenecks actually hide — before touching any specific technique. The goal is a way of thinking about performance that transfers to any system, not a list of techniques to memorize.
+
+## What Does "Fast" Actually Mean? Introducing Latency
+
+Trace a single user interaction: a click in the browser → a request travels over the internet → the backend server receives it, processes it, possibly queries a database and calls an external API (e.g. sending an email) → a JSON response travels back → the browser parses it and renders the result. The total elapsed time from click to rendered result is **latency** — the concept underlying every complaint that "the app is slow," whether or not the person complaining knows the word.
+
+**Latency is not one number — it varies request to request.** One request might hit a warm cache and return in 50ms; another, arriving when the server is already handling many concurrent requests, might take 200ms for otherwise identical work. Real-world traffic is never as predictable as a whiteboard diagram suggests.
+
+### Why Averages Lie: Percentiles
+
+Averaging latency across many requests is a genuinely misleading statistic for performance work, because it hides exactly the variation that matters. Example: across 1,000 requests, if 99% complete in under 50ms but 1% take 5 seconds, the **average** might read as a perfectly respectable ~100ms — while masking the fact that, at 1 million requests/day, **10,000 real users** are sitting through a 5-second wait. The average says "the system is fine"; it says nothing about the users actually having a bad experience.
+
+This is why performance is discussed in **percentiles**, not averages:
+
+| **Term** | **Meaning** |
+| --- | --- |
+| **P50** (median) | 50% of requests are faster than this value |
+| **P90** | 90% of requests are faster than this value (10% are slower) |
+| **P99** | 99% of requests are faster than this value (1% are slower) |
+
+Backend engineers focus heavily on **P95/P99**, not just because of the affected users' experience, but because **the slowest requests are usually where the most complex logic lives** — expensive queries, external service calls, multi-step business logic, webhook waits. These slow-tail requests also frequently correspond to your **most valuable actions** — a payment or purchase flow generates more complex queries than someone casually browsing — so P99 latency often directly represents your highest-value customers' experience.
+
+## Throughput: How Many Requests Can You Handle?
+
+**Throughput** (typically measured in requests/second or requests/minute) measures capacity — how many requests the system can handle in a given window — as distinct from latency, which measures the time for one request.
+
+The two are connected in a way that isn't intuitive at first: a system might show excellent latency (150ms) at low request volume, but the same system's latency can balloon (to seconds) once request volume crosses some threshold — even though nothing about the code changed. Understanding latency **together with** throughput is what lets you answer real operational questions: can this system survive a Black Friday traffic spike? How many concurrent users can we support before needing more resources if we run a big marketing campaign or get featured somewhere?
+
+## The Latency–Throughput–Utilization Relationship
+
+### Two Analogies
+
+**The ice cream shop**: on a quiet evening, you walk in, order, and get served instantly — **low utilization, low latency**. At weekday lunch rush, the same worker serves ice cream at exactly the same rate (2 minutes each) — their execution rate hasn't changed at all — but your perceived wait time balloons, because you're now waiting in a queue behind everyone ahead of you. **The system's per-unit work rate stays constant; what changes is how long each new request waits for its turn.**
+
+**The highway**: at 50% capacity, traffic flows smoothly and predictably. At 80%, overtaking gets harder and merging requires real strategy. At 90%, flow becomes genuinely unpredictable — sometimes smooth, sometimes jammed, depending on small perturbations (one driver braking ripples backward into a jam). At 100%, nothing moves at all.
+
+### Utilization, Formally
+
+**Utilization** = the percentage of a system's capacity currently in active use. 0% = idle; 100% = maxed out, unable to accept more work.
+
+### Why the Utilization–Latency Relationship Is Exponential, Not Linear
+
+Intuition suggests latency should grow roughly linearly with utilization — but in reality, it stays fairly flat for a long stretch and then **blows up sharply** as utilization approaches 100%, producing a hockey-stick curve rather than a straight line.
+
+**The underlying reason (queueing theory), beyond what the analogies show directly**: for a simple queueing model (an M/M/1 queue — one server, requests arriving randomly), the expected wait time scales roughly as `ρ / (1 − ρ)`, where `ρ` (rho) is utilization as a fraction. At `ρ = 0.5` (50% utilization), this factor is `1`; at `ρ = 0.8`, it's `4`; at `ρ = 0.9`, it's `9`; at `ρ = 0.95`, it's `19`. The denominator `(1 − ρ)` is what drives the curve toward infinity as utilization approaches 100% — a small increase in utilization near the top produces a disproportionately large increase in wait time. This is the mathematical backbone behind why the highway/ice-cream intuition holds up in real systems, not just as a metaphor.
+
+**The practical consequence**: you can never run a system at 100% utilization and expect good performance — you need **headroom**. Real production systems commonly target **60–80% utilization**, reserving the remainder as a buffer. This matters doubly because real traffic doesn't arrive smoothly — it arrives in **bursts**: quiet for half an hour, then a sudden spike. Even a system with a comfortable 40–50% average utilization can be pushed past 100% by a burst if there's no reserved headroom, and a system already sitting near its ceiling has zero room to absorb any spike at all.
+
+## Finding the Real Bottleneck: Measure, Don't Guess
+
+When a system is "slow," the specific cause is called the **bottleneck**. The common failure mode: skipping the step of actually identifying the bottleneck and jumping straight to standard textbook fixes — "add caching," "upgrade the database version," "add more servers" — because those are the fixes everyone has heard work for latency problems in general.
+
+### A Cautionary Tale
+
+An endpoint appears slow. The instinctive assumption: "it's probably the database." A team spends a week adding a Redis caching layer in front of the query. After deploying, the endpoint is **still slow**. Only after adding granular timing measurements around every step do they discover: the database query takes 10ms, the new Redis lookup takes 5ms — but a **synchronous logging call** to a remote logging service (e.g. Elasticsearch) is blocking the request for **500ms**, because it's called synchronously instead of asynchronously. The database was never the problem; a week was spent solving a problem the system didn't actually have.
+
+**The lesson: never guess which part of a workflow is causing latency — always measure.** The actual culprit is very often something unintuitive: JSON/XML serialization overhead, a large response payload's network transmission time, or a blocking call buried inside otherwise-fast business logic — not necessarily the "obvious" suspect (database, indexing, caching).
+
+### Profiling and Flame Graphs
+
+A **profiler** attaches to a running application and records, in fine detail, where time is actually spent — which functions execute, when, and for how long. Raw profiler output (potentially thousands of functions) is hard to parse directly, which is where **flame graphs** help: they visualize the call stack over time, with wider bars representing functions that consume more time, and stacked bars representing call relationships (a function called by another appears stacked above it).
+
+**Limitation**: profilers are much better at catching **CPU-bound** work (actual computation) than **I/O-bound** work (database queries, file access, network/external API calls) — and most backend performance problems in typical SaaS applications are I/O-bound, not CPU-bound. This is where profiling alone often isn't enough.
+
+### Distributed Tracing
+
+**Tracing** follows a single request end-to-end through a system, recording exactly when it entered each component, when a database query started/ended, when an external API call began, etc. — directly addressing the I/O-bound blind spot profilers have. With tracing in place, a request to `/products/5` might reveal: only 2ms spent in actual business logic, but 800ms spent at the database-query layer — immediately pointing at where to focus, instead of guessing. (This connects directly to the "traces" pillar of observability covered in the logging/monitoring/observability topic — tracing is the concrete tool that makes that pillar actionable for performance work specifically.)
+
+## Database Performance
+
+Databases are frequently the real bottleneck — reasonably so, since they do genuinely hard work (durable storage, consistency guarantees under concurrent reads/writes, complex query execution across huge datasets) — but three specific, very common, low-hanging-fruit issues are worth checking first.
+
+### The N+1 Query Problem
+
+**The pattern**: fetch a list of `N` items with one query, then loop over that list making one additional query per item to fetch related data (e.g. fetching 20 blog posts, then making 20 separate queries — one per post — to fetch each author). Total: `N + 1` queries. This scales **linearly** with the number of items — 1,000 items means 1,001 queries.
+
+**Why it's costly, beyond the obvious**: each database round trip carries real fixed overhead — network transmission, TCP connection setup (absent pooling), query parsing and planning on the database side. Even a single 5ms query, run 1,000 times sequentially, adds up to 5 seconds of pure overhead — a very poor user experience by any modern standard.
+
+**The fix**: fetch related data **in bulk** — collect all the foreign keys needed (e.g. all author IDs) and fetch them in a single additional query (or via a `JOIN`), turning `N+1` queries into a constant 2 (or 1) regardless of how many items are involved. This is the same problem whether it happens at a frontend-to-backend level or (more commonly, and less visibly) at the backend-to-database level inside a loop using an ORM.
+
+Modern ORMs provide explicit primitives to prevent this: Django's `select_related`/`prefetch_related`, Rails' `includes`, and equivalent join/batch-fetch constructs in Prisma, Drizzle, and most TypeScript ORMs. **The N+1 problem is especially easy to introduce accidentally with an ORM specifically because ORM syntax looks like ordinary language code** (`for post in posts: await fetchAuthor(...)`) — it doesn't visually resemble "a loop issuing raw SQL queries," even though that's exactly what's happening underneath. Most modern ORMs can print the actual SQL they generate — worth enabling during development specifically to catch this.
+
+### Indexes
+
+**The problem an index solves**: without one, finding matching rows means a **sequential scan** (a.k.a. full table scan) — checking every row one by one, exactly like a librarian with no catalog having to walk an entire library shelf-by-shelf to find every book by one author.
+
+**What an index actually is**: typically a **B-tree** data structure maintaining a sorted copy of a column's values, each paired with a pointer to the corresponding row's physical location — the database equivalent of a library's author catalog, letting it jump directly to matching rows instead of scanning everything. (This builds directly on the indexing fundamentals covered in the databases topic — this section adds the operational, decision-making layer: when to add one, and what it costs.) For a million-row table, an indexed lookup (tens of milliseconds) versus a sequential scan (multiple seconds) is a dramatic, real difference.
+
+**Indexes are not free — two real costs:**
+
+1. **Storage** — the sorted structure and its pointers take real disk space, growing with table size.
+1. **Write overhead** — every `INSERT`/`UPDATE`/`DELETE` on the indexed table must also update every index defined on it, to keep the index consistent with the table's actual state. Indexing every column "just in case" measurably slows down every write.
+
+**Practical guidance on what to index**: obvious, high-value candidates (like a foreign key you know will be searched/joined on frequently, e.g. `author_id`) can be indexed proactively at schema-design time. Primary keys are indexed automatically by the database — no action needed there. For less obvious cases, **wait and measure**: use distributed tracing/logs to find which queries are actually slow and frequent, then decide from real data rather than guessing.
+
+**Composite indexes** — an index spanning multiple columns (e.g. `(user_id, created_at)`) — optimize queries filtering/sorting on both columns together, and (importantly) the **column order matters**: an index on `(user_id, created_at)` still helps a query filtering on `user_id` alone, but does **not** help a query filtering on `created_at` alone — the leftmost column(s) must be present in the query for the index to apply.
+
+**Covering indexes** — an index that includes all the columns a particular query needs (e.g. indexing just `name` on a wide `departments` table when only `name` and `id` are ever needed), letting the database satisfy the query **entirely from the index** without touching the underlying table row at all. The trade-off: a larger index, so this is a deliberate choice for specific, well-understood hot queries, not a default.
+
+**Finding what to index, concretely**: prefix a query with `EXPLAIN ANALYZE` (Postgres and most relational databases support an equivalent) to see the actual query execution plan — which tables were scanned, which indexes (if any) were used, and where a sequential scan is happening on a large table (a strong candidate for a new index). After adding an index, re-run `EXPLAIN ANALYZE` to confirm the plan now shows an **index scan** instead of a **sequential scan**.
+
+### Connection Pooling
+
+**The overhead most engineers don't feel until scale**: establishing a database connection involves a real sequence of expensive steps — a TCP three-way handshake, authentication, encryption negotiation, session-state setup, and memory allocation on the database side. Opening a brand-new connection for every single query and closing it immediately after means paying this full cost, repeatedly, on every request.
+
+**The second problem**: databases enforce a **hard connection limit** (commonly a few hundred, depending on configured memory/CPU). A traffic spike that causes many concurrent requests can exhaust this limit entirely, crashing the database.
+
+**The fix — connection pooling**: instead of opening/closing a connection per query, the application borrows an already-open connection from a **pool** of maintained, reusable connections, uses it, and returns it — avoiding both the setup cost per request and runaway connection growth.
+
+**Internal vs. external pooling:**
+
+- **Internal pooling** — the database driver itself maintains a pool, scoped to a single server instance. The failure mode: with horizontal scaling (multiple server instances, each maintaining its own internal pool), the combined maximum connections across all instances can exceed the database's actual connection limit — e.g. 3 instances × 150 connections each = 450 possible connections against a database limit of 300, silently creating a crash risk that only manifests under a real traffic spike.
+- **External pooling** — a dedicated pooler (e.g. **PgBouncer** for Postgres) sits between all server instances and the database, maintaining one shared pool (e.g. 250–300 connections total) that every instance draws from — eliminating the "each instance has its own ceiling" problem entirely. This is the standard production setup once horizontal scaling is in play.
+
+## Caching
+
+(Caching itself is covered in depth in its own dedicated topic — this section focuses specifically on the performance-engineering angle: patterns, invalidation, and measuring effectiveness.)
+
+**The core idea**: store the result of an expensive operation (e.g. a complex, multi-join database query) in a fast store (Redis, etc.), and check that store before repeating the expensive work. A query that takes 800ms can be served from cache in ~50ms on subsequent hits.
+
+### Cache Invalidation
+
+Famously one of the two genuinely hard problems in computer science, because keeping cached data in sync with its underlying source touches every layer of a system (server, CDN, browser, reverse proxy). Two primary techniques:
+
+- **Time-based expiration (TTL)** — cache entries automatically expire after a fixed duration. Simple, but choosing the right duration requires understanding real access patterns per endpoint — too short wastes the cache's benefit; too long risks serving stale data.
+- **Event-based invalidation** — explicitly delete/update the cache entry at the exact moment the underlying data changes (e.g. invalidate a user's cached profile immediately after an update to that profile). More precise than a TTL guess, but requires remembering to invalidate at every code path that modifies the relevant data — miss one, and stale data can be served indefinitely.
+
+### Cache Location: Local, Distributed, and Tiered
+
+- **Local caching** — an in-process data structure (e.g. an in-memory map) held by a single server instance. Fast (sub-millisecond), but with multiple server instances (horizontal scaling), each instance holds its own copy — creating **cache inconsistency** across instances.
+- **Distributed caching** — an external service (Redis, Memcached, Valkey) shared by all instances, eliminating the inconsistency problem, at the cost of a network round trip (tens of milliseconds instead of ~2–3ms for pure in-memory access).
+- **Tiered caching** — combines both: a small local cache holds the "hottest" (most in-demand) data for near-instant access, backed by a distributed cache for everything else — balancing speed against consistency.
+
+### Caching Patterns
+
+| **Pattern** | **How it works** | **Trade-off** |
+| --- | --- | --- |
+| **Cache-aside** (a.k.a. lazy loading) | Check cache first; on a miss, query the database, store the result in the cache, then return it. On writes, explicitly invalidate the relevant cache entry. | The most common, most intuitive default. |
+| **Write-through** | On a write, update the database and the cache in the same operation, rather than invalidating. | Guarantees the cache is never "missing" recently-written data (no cold cache-miss window), but every write now pays the cost of updating two systems before returning. |
+| **Write-behind** (write-back) | On a write, update the cache immediately and return success; update the database **asynchronously** afterward. | Fastest perceived write latency, but risks the cache and database ending up in an inconsistent state if the deferred database write fails. |
+
+### Cache Hit Ratio
+
+The percentage of requests successfully served from the cache versus falling through to the original data source. A 90% hit ratio is generally considered strong; a low ratio (e.g. 20%) despite having a caching layer in place signals a real problem with the caching strategy, not just "caching isn't helping enough." Key factors affecting hit ratio:
+
+1. **TTL** — too short wastes cache reuse opportunity; too long risks staleness.
+1. **Cache size** — more memory means more data can be held, and more requests can potentially hit.
+1. **Understanding actual access patterns** — a caching strategy that doesn't reflect real user/endpoint behavior (which endpoints are hot, at what times) will underperform regardless of how it's tuned technically.
+
+## Scaling: Vertical vs. Horizontal
+
+The fundamental question: as traffic and user base grow, a server's existing resources eventually become insufficient. There are two broad approaches to getting more capacity.
+
+### Vertical Scaling ("Scaling Up")
+
+Replace an existing server with a more powerful one — more CPU cores, more RAM, more/faster storage (e.g. NVMe SSDs), a faster network card.
+
+**Advantages:**
+
+- **Simplicity** — no architectural changes; the application code doesn't need to change at all.
+- Roughly linear capacity gains — double the CPU cores, roughly double the request-handling capacity; double the RAM, roughly double the local caching capacity.
+- Often **more cost-effective per unit of capacity** than the equivalent in smaller servers, and avoids the operational overhead of managing multiple machines (load balancers, distributed state, per-instance security/maintenance).
+
+**Disadvantages:**
+
+1. **Hard ceiling** — no matter the budget, there's always a largest instance a cloud provider offers; eventually there's nowhere further to scale vertically.
+1. **Single point of failure** — one powerful server crashing (dependency issue, hardware fault, anything) takes the entire service down for that window, mitigable with standby/failover setups but never fully eliminated by vertical scaling alone.
+1. **No geographic distribution** — a single server, however powerful, sits in one location; users far from it experience meaningfully higher latency no matter how much CPU/RAM you add.
+
+### Horizontal Scaling ("Scaling Out")
+
+Add more instances of a moderately-sized server, working together, rather than making one server bigger.
+
+**Theoretical advantages:**
+
+- **No hard ceiling** — capacity scales by adding more instances; if one server handles 1,000 req/s, five servers can (in principle) handle 5,000 req/s.
+- **Redundancy** — if one instance fails, traffic is redistributed across the remaining instances; the service as a whole keeps running.
+- **Geographic distribution** — instances can be placed in different regions, with a load balancer routing each user to the nearest one, directly solving the latency problem vertical scaling can't address.
+
+**Real disadvantages — the complexity vertical scaling avoids entirely:**
+
+- Requires a **load balancer** — an entirely new infrastructure component, plus a decision about which load-balancing algorithm to use.
+- **Keeping instances in sync** — if a user updates data via one instance, how do other instances learn about that change?
+- **Network partition handling** — what happens if the network connecting instances fails, and instances start making conflicting decisions independently?
+- **Failure detection and recovery** — how does the system detect a dead instance, stop routing to it, and resume routing to it once it recovers?
+
+**The framing this sets up**: these questions all have known answers, but every answer involves a genuine trade-off — this is the nature of distributed systems: they don't eliminate problems, they **transform one set of problems into a different set**, and the real engineering judgment is choosing which set of trade-offs is more favorable for a given system. (This is precisely where Part 2 of this topic picks up — load balancing algorithms and the deeper distributed-systems trade-offs behind keeping horizontally-scaled instances consistent and coordinated.)
+
+## Key Takeaways
+
+- **Latency** varies request-to-request and should be measured/discussed via **percentiles (P50/P90/P99)**, not averages — averages hide exactly the tail-latency experience that matters most, both for user experience and because the slowest requests often represent your highest-value operations.
+- **Throughput** (capacity) and **latency** (per-request time) are connected non-linearly: latency stays relatively flat at low-to-moderate **utilization**, then rises sharply (exponentially, per queueing theory) as utilization approaches 100% — which is why real systems target 60–80% utilization and reserve headroom for traffic bursts, rather than running "efficiently" at the ceiling.
+- **Never guess the bottleneck — measure it.** Standard "obvious" fixes (add caching, upgrade the database, add servers) frequently target the wrong component; **profiling** (best for CPU-bound work, visualized via flame graphs) and **distributed tracing** (essential for the I/O-bound work that dominates typical backend bottlenecks) are the tools that find the real cause.
+- Three common, concrete database performance issues: the **N+1 query problem** (fix: bulk-fetch/joins instead of per-item loops), **missing or poorly designed indexes** (fix: `EXPLAIN ANALYZE`-driven, deliberate indexing — including composite and covering indexes where justified — while respecting the real storage/write-overhead cost of every index), and **connection overhead** (fix: connection pooling, preferably an external pooler like PgBouncer once horizontally scaled).
+- **Caching** trades a small risk of staleness for large latency wins — the real engineering decisions are the **invalidation strategy** (time-based vs. event-based), **location** (local/distributed/tiered), and **write pattern** (cache-aside, write-through, write-behind), each with distinct trade-offs; **cache hit ratio** is the metric that tells you whether your strategy is actually working.
+- **Vertical scaling** (bigger servers) is simple and requires no architectural change, but hits a hard ceiling, creates a single point of failure, and can't solve geographic latency. **Horizontal scaling** (more servers) removes those limits in principle, but introduces real distributed-systems complexity — load balancing, consistency across instances, failure detection — that doesn't disappear, it just changes shape. Choosing between them (or combining both) is a genuine trade-off, not a solved default — and is exactly where Part 2 of this topic continues.

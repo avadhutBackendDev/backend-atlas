@@ -1,0 +1,199 @@
+export const metadata = {
+  title: "Task Queues and Background Jobs",
+  description: "Offloading work outside the request-response cycle to build responsive, scalable backends",
+}
+
+# Task Queues and Background Jobs
+
+Offloading work outside the request-response cycle to build responsive, scalable backends {{ className: 'lead' }}
+
+## What Is a Background Task?
+
+A **background task** (or background job) is any piece of code that runs **outside the request-response lifecycle** — outside the direct client ↔ server interaction that produced the original request.
+
+```txt
+Client  --request-->  Server  --response-->  Client
+                         |
+                         └── (background task runs separately, off this path)
+```
+
+The defining property: the work doesn't need to happen immediately, and it isn't mission-critical to answering the request right now. Because it's not synchronous, it can be handed off to a separate process and completed on its own schedule — without making the original caller wait for it.
+
+## Why Background Tasks? A Worked Example (Email Verification)
+
+Consider a typical signup flow: a user submits email, name, and password to a SaaS platform. The frontend calls the backend, which validates the input (email format, password strength, etc.) and then needs to **send a verification email** — the classic "click this link" or "enter this 6-digit code" flow used to confirm the user actually owns the email address they provided.
+
+Sending that email means calling an external provider (Resend, Mailgun, Brevo, SES, etc.) over its own API — building an HTML template, filling in the verification link/code, and making an outbound HTTP call to a service you don't control.
+
+### The Synchronous (Blocking) Approach — and Why It Breaks
+
+If email sending happens **inline**, as part of the same request that handles signup, the entire signup API's success now depends on a third-party service being up and fast. Two failure modes follow directly:
+
+1. **No error handling around the email call** → if the email provider is down or slow, the entire signup request fails, even though the user's account itself was created fine. Terrible experience — the user did everything right and got an error.
+1. **Error handling in place, but no retry/offload** → the signup API succeeds, but the frontend has already told the user "we've sent you a verification email" when it actually failed. The user waits for an email that never arrives, has to notice, come back, and manually trigger a resend — which might fail again for the same reason.
+
+Both problems trace back to the same root cause: **coupling the response to your own client to the availability of a system you don't control.**
+
+### The Asynchronous (Background) Approach
+
+Instead of calling the email provider directly inside the request:
+
+1. The server does its normal signup validation and database writes.
+1. Instead of calling the email API synchronously, it **serializes** everything the email-sending logic will need (template, recipient, verification code, etc.) — typically to JSON — and pushes it onto a **queue** as a task.
+1. The server immediately returns a success response (`200`/`201`) to the frontend — the user sees "verification email sent" right away, and the actual sending happens moments later, off the request path.
+1. Separately, a **consumer/worker process** — running in a different process from the main backend — is continuously watching the queue. When it sees the new task, it pulls it off, **deserializes** it back into a native object (dict in Python, object in JS, struct in Go), and runs the actual email-sending logic (the same logic that would have run synchronously) against the real provider's API.
+
+Since verification codes/links typically stay valid for 15–20 minutes and the queue-to-send latency is usually milliseconds to a few seconds (even under load), this delay is invisible to the user in practice.
+
+**If the provider call fails** inside the worker, the task fails — not the original API request, which already returned successfully. The task queue can automatically re-queue the failed task for a retry (see **Retry with Exponential Backoff** below), so a brief provider outage is absorbed transparently instead of surfacing as a broken signup.
+
+**The two core advantages this buys you:**
+
+- **Responsiveness** — your API isn't blocked waiting on a slow or flaky external dependency.
+- **Resilience via retries** — a transient failure in a downstream service doesn't have to become a user-facing failure.
+
+## Common Real-World Use Cases
+
+| **Use case** | **Why it's backgrounded** |
+| --- | --- |
+| **Sending emails** | Depends on an external provider (Resend, Mailgun, SES) whose latency/availability shouldn't block your API. |
+| **Processing images/videos** | Resizing/transcoding into multiple resolutions for different devices/network conditions is CPU-heavy and slow — far too slow to run inline. |
+| **Generating reports** | Enterprise SaaS (e.g. project-management tools) often needs to build PDF/HTML reports and email them on a schedule (daily/weekly/monthly) — naturally a scheduled, offloaded job, often via cron. |
+| **Sending push notifications** | The backend doesn't deliver push notifications directly to a device — it registers the device with the OS vendor's push service (Apple Push Notification service / Firebase Cloud Messaging for Android) and makes an API call to them, who deliver it. That's another external-service call worth offloading, exactly like email. |
+
+## How a Task Queue Works
+
+A **task queue** is a system for managing and distributing background jobs — the underlying engine that makes reliably handing off "do this later, elsewhere" work possible.
+
+```txt
+   Producer                    Broker (Queue)                  Consumer(s) / Worker(s)
+ (app code)  --enqueue(task)-->  [ task, task, task ]  --dequeue()-->  (separate process)
+                                                                            |
+                                                                    runs the handler,
+                                                                    then sends an ACK
+```
+
+### Producer
+
+Your application code (Node.js, Python, Go — whatever the backend is written in). Its whole job: **build the task** (all data the handler will need — user ID, email content, image reference, etc.), **serialize** it (typically to JSON), and push it onto the queue. This push operation is called **enqueueing** — the same term used for a queue data structure in algorithms.
+
+### Broker / Queue
+
+The queue itself — sometimes called the **broker** — is the temporary holding area that stores enqueued tasks until a worker is free to process them. In practice this role is played by real infrastructure: **RabbitMQ**, **Redis** (via its Pub/Sub or Streams features), or a managed service like **Amazon SQS** (useful when you need multi-region scale without operating the broker yourself). Some systems additionally use **Kafka** for this role, though Kafka is technically an event-streaming log rather than a purpose-built task queue — the distinction matters at very large scale (replay, multiple independent consumer groups) but the basic producer/consumer mental model still applies.
+
+### Consumer / Worker
+
+A separate process (possibly even a separate codebase/deployment from your main API) that **continuously watches the queue**. When it finds a new task, it pulls it off — called **dequeueing** — deserializes the JSON payload back into a native object, and runs the registered **handler** function for that task type against that data. This handler is typically the exact same logic you'd have run synchronously — the difference is only where and when it executes.
+
+Different task types are commonly routed to different named queues (e.g. an "email" queue vs. a "push-notification" queue), each with its own consumer(s) — configurable per framework/library.
+
+### Popular Technologies
+
+| **Language** | **Common library** |
+| --- | --- |
+| Python | Celery |
+| Node.js | BullMQ |
+| Go | Asynq |
+| Ruby | Sidekiq |
+
+All of these sit on top of a broker (commonly Redis or RabbitMQ) and add the application-level features described below: retries, scheduling, visibility timeouts, dead-letter handling, etc.
+
+### Acknowledgement and Visibility Timeout
+
+When a worker finishes processing a task, it sends an **acknowledgement (ACK)** back to the queue, confirming the task succeeded and can be safely removed. If no ACK arrives, the queue has to assume something went wrong (a worker crash, a hung external call, etc.) — but a task was still handed to a worker, so it's now the queue's job to make sure that work isn't silently lost.
+
+This is what the **visibility timeout** is for: a configured window during which a dequeued task is considered "in progress" and hidden from other workers. If the assigned worker doesn't ACK before the timeout expires, the queue assumes it failed silently and makes the task **visible again** for another worker to pick up.
+
+This mechanism is why task queues generally provide **at-least-once delivery**, not exactly-once: a worker could actually finish the work and crash right before sending its ACK, causing the same task to run again on a different worker. This is precisely why **idempotency** (below) isn't optional — it's the property that makes at-least-once delivery safe to build on.
+
+### Retry with Exponential Backoff
+
+When a task's handler fails (e.g. the email provider's API call errors out), most task-queue libraries (Celery, BullMQ, Asynq, etc.) automatically re-enqueue it for a retry, rather than failing it permanently on the first attempt.
+
+**Exponential backoff** is the standard retry strategy: each successive retry waits longer than the last — e.g. retry after 1 minute, then 2 minutes, then 4 minutes, then 8 minutes — up to some configured maximum retry count (e.g. 5 attempts). This assumes most real outages are brief; if a downstream provider is down for seconds, not minutes, the first or second retry is very likely to succeed without ever surfacing a failure to the end user.
+
+Worth knowing beyond what the video covers: after a task exhausts all its retries, most production systems route it to a **dead-letter queue (DLQ)** — a separate queue holding tasks that failed permanently, so they can be inspected, manually retried, or alerted on, instead of silently vanishing.
+
+## Types of Background Tasks
+
+### One-off Tasks
+
+A single task triggered by a specific event — the most common category by far. Examples: sending a verification email on signup, a welcome email after verification, a password-reset email, a "someone messaged you" notification. Each is an independent, standalone unit of work with no relationship to other tasks.
+
+### Recurring Tasks
+
+Tasks that run on a **fixed schedule** — typically implemented via cron-style scheduling built into the task-queue library itself (Celery Beat, BullMQ's repeatable jobs, etc.), rather than an OS-level cron job. Examples:
+
+- Sending daily/weekly/monthly reports.
+- **Cleanup/maintenance jobs** — e.g. a stateful-auth system accumulates orphaned session rows over time as users log in and out; a recurring task run monthly (or on whatever cadence makes sense) sweeps and deletes long-inactive sessions to reclaim database storage.
+
+### Chain Tasks
+
+Tasks with a **parent-child dependency** — a task can only start once its parent has completed successfully. Example: an LMS (learning management system) video-upload pipeline —
+
+```txt
+video uploaded
+      │
+      ▼
+ [1] encode video (multiple resolutions)
+      │
+      ├──▶ [2] generate thumbnail ──▶ [3] process thumbnail (multiple resolutions)
+      │
+      └──▶ [4] generate audio transcription (subtitles)
+```
+
+Task 1 (encoding) must finish before anything else can start. Once it's done, tasks 2/4 don't depend on each other and can run **in parallel** — but task 3 depends specifically on task 2 finishing first. This branching, dependency-aware execution is what "chain tasks" (or task DAGs — directed acyclic graphs) refers to.
+
+### Batch Tasks
+
+A single triggering event that fans out into **many** underlying tasks. Two distinct flavors:
+
+1. **One trigger → many sub-tasks for one entity.** E.g. a "delete account" request: rather than synchronously deleting every piece of a user's data in one request (which could take far longer than an HTTP request should ever block for — tens of seconds in the worst case, potentially across sharded/multi-region data), the API immediately returns success ("your account will be deleted"), optionally with a grace period (e.g. 3–7 days to cancel), and enqueues a `delete_account` task. That task itself triggers a cascade: remove the user from owned projects, delete their profile/assets, and finally the account record — each potentially its own sub-task.
+1. **One trigger → the same task for many entities.** E.g. sending a scheduled report to every user at once — thousands of essentially identical "generate and send report" tasks fired from a single recurring trigger.
+
+## Design Considerations at Scale
+
+### Idempotency
+
+A task must be safe to **run more than once without causing incorrect side effects** — critical given that, as covered above, at-least-once delivery means the same task can legitimately execute twice (a retry after failure, or a duplicate after a missed ACK).
+
+Practically, this means wrapping a task's database side effects in a single transaction where possible, so a partial failure midway through can be **rolled back cleanly** rather than left half-applied — a retry can then safely restart the task from a clean, complete "0% done" state instead of double-applying some of its effects (e.g. deleting a resource that was already deleted in a failed prior attempt, or double-charging a payment).
+
+Beyond transactions: for tasks with real external side effects that can't be wrapped in a DB transaction (e.g. "call an external payment API"), a common pattern is an **idempotency key** — a unique ID attached to the task that the downstream service can use to recognize and ignore a duplicate call, rather than performing the action twice.
+
+### Error Handling
+
+Because task execution happens in a separate process, outside the normal request lifecycle, robust error handling — catching, logging, and classifying failures — is essential. Without it, failures can go unnoticed, or the queue's retry mechanism has nothing meaningful to act on.
+
+### Monitoring
+
+Track queue length, success/failure counts, and failure causes (external-service failure vs. internal bug) continuously — typically via a metrics stack like **Prometheus + Grafana**, instrumenting a new metric every time a task is created, succeeds, or fails. This gives an at-a-glance view of whether the whole background-processing system is healthy.
+
+### Scalability
+
+Design consumers so they can be **scaled horizontally** — adding more worker nodes as load grows, without any change to producer code, so throughput keeps up as usage grows.
+
+### Ordering
+
+If your use case genuinely requires tasks to execute in a specific order, verify the chosen library/broker actually guarantees **ordered delivery** — this isn't universal across queue technologies and needs to be a deliberate choice, not an assumption.
+
+### Rate Limiting
+
+If tasks call external services, apply rate limiting on the outbound side too — those services often bill per call or enforce their own limits, and an unthrottled worker fleet can burn through both budget and quota fast.
+
+## Best Practices
+
+1. **Keep tasks small and focused** — one task, one responsibility. A task doing too much wastes CPU on retry (the entire thing reruns on any failure, however far it got), is harder to monitor, and is harder to reason about. If a task naturally has multiple dependent steps, model that explicitly as a **chain task** instead of one large task.
+1. **Avoid long-running tasks** — break them into smaller, independently retryable chunks. A task that "takes a long time" is itself a signal it should be decomposed.
+1. **Invest in error handling and logging** — this is what makes retries effective and failures debuggable; without it you're guessing at why something failed instead of knowing.
+1. **Monitor queue length and worker health continuously**, with real alerting — so a growing backlog or a crashing worker fleet gets noticed and addressed before it becomes a user-facing incident, not after.
+
+## Key Takeaways
+
+- A **background task** is any unit of work that runs outside the request-response cycle — used whenever work is either slow, dependent on an external system, or simply not needed to answer the current request right away.
+- The core mechanism: a **producer** (app code) serializes a task and **enqueues** it onto a **broker/queue** (Redis, RabbitMQ, SQS); a separate **consumer/worker** process **dequeues** it, deserializes it, and runs the handler — then sends an **acknowledgement** back.
+- **Visibility timeout** protects against lost work if a worker crashes or hangs mid-task, by making the task visible to other workers again after a timeout — which is exactly why task queues offer **at-least-once**, not exactly-once, delivery.
+- **Retries with exponential backoff** turn most transient downstream failures into invisible non-events for the end user; tasks that exhaust their retries should land in a **dead-letter queue** rather than vanish.
+- Four common task shapes: **one-off** (single triggered task), **recurring** (scheduled/cron-style), **chain** (parent-child dependencies, sometimes branching into a DAG), and **batch** (one trigger fanning out into many sub-tasks or many identical tasks).
+- Designing for scale means planning for **idempotency** (since at-least-once delivery means duplicate execution is a real possibility, not an edge case), **robust error handling**, **monitoring**, **horizontal scalability**, **ordering guarantees where needed**, and **rate limiting** against external dependencies.
+- Best practice: keep individual tasks small, focused, and quick — decompose anything long-running into smaller or chained tasks, log aggressively, and actively monitor queue depth and worker health rather than assuming the system is fine.

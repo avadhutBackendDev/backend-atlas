@@ -1,0 +1,121 @@
+export const metadata = {
+  title: "Graceful Shutdown",
+  description: "Teaching your backend good manners: how to stop without corrupting whatever it was in the middle of doing",
+}
+
+# Graceful Shutdown
+
+Teaching your backend good manners: how to stop without corrupting whatever it was in the middle of doing {{ className: 'lead' }}
+
+## The Problem: What Happens Mid-Transaction When a Server Restarts?
+
+Picture a real scenario: a server is in the middle of processing a payment transaction, and at that exact moment it needs to restart for a deployment. Zero-downtime deployment techniques ensure a new server is fully up and ready before the old one stops receiving traffic — but at some point, the old server still has to actually stop. If it's mid-transaction when that happens, what occurs? Does the payment get lost? Does the customer get charged twice from a race condition?
+
+This isn't a new problem — it's existed since the earliest servers — and it has a name: **graceful shutdown**. The idea, true to the name: don't stop abruptly. Let the application finish what it's doing, clean up after itself, and only then actually exit.
+
+**The analogy that makes this concrete**: a host with guests over doesn't throw everyone out and slam the door at bedtime — they wrap up the conversation, see people out properly, and clean up. A well-behaved backend does the same thing when it's told to stop.
+
+Getting this right avoids real damage: data corruption, double-charged customers, lost transactions, and orphaned refund cases — all while giving users a better overall experience even during routine deployments.
+
+## Process Lifecycle Management
+
+Every backend application runs as a **process** on some operating system — and like anything with a lifecycle, a process is "born" when it starts, "lives" while executing, and "dies" when terminated. Understanding graceful shutdown means understanding this lifecycle, because graceful shutdown is really about controlling how the "death" phase happens.
+
+When an OS decides a process needs to stop, it doesn't just kill it outright — it follows an established communication protocol with the process first. This communication mechanism, on Unix-family operating systems (Linux — Ubuntu, Arch, etc. — and macOS, which shares a Unix heritage), is called **signals**, a form of **IPC (inter-process communication)**.
+
+Production backends run almost exclusively on **Linux** — cloud providers default to it, and Windows only shows up for specialized cases (e.g. Windows Server for specific enterprise needs).
+
+An application **registers signal handlers** — code that waits in the background for a specific signal and reacts to it — effectively telling the OS: "when you want me to stop, send me this exact message, and I'll handle stopping myself using my own predefined steps."
+
+## Signals: How the OS Talks to Your Application
+
+### SIGTERM — "Signal, Terminate"
+
+A **polite request** to shut down — the equivalent of a gentle tap on the shoulder: "excuse me, could you please wrap up and leave?" The application gets a window of time (commonly tens of seconds) to finish what it's doing before actually exiting.
+
+- **Who sends it**: deployment systems, process managers, and orchestration platforms — Kubernetes, `systemd`, PM2, etc. — as the standard way of asking a managed process to stop cleanly.
+- **What the application is expected to do on receiving it**: (1) finish existing/in-flight requests, (2) clean up resources, (3) exit.
+
+### SIGINT — "Signal, Interrupt"
+
+Functionally handled the same way as SIGTERM, but triggered differently: this is what fires when a developer presses **Ctrl+C** in a terminal running the process. It's a **user-initiated shutdown**, most common in local development rather than production process-to-process communication.
+
+The distinction between SIGTERM and SIGINT is about who initiated the shutdown (a program vs. a human at a keyboard) — not about how the application should respond. In practice, you handle both identically: the intent in both cases is "shut down cleanly."
+
+### SIGKILL — "Signal, Kill"
+
+The **nuclear option**. Unlike SIGTERM/SIGINT, **SIGKILL cannot be caught or ignored** by the application at all — the OS kernel terminates the process immediately and unconditionally, without ever delivering the signal to any handler the application might have registered. There is no cleanup opportunity whatsoever. The equivalent isn't "asking someone to leave" — it's pulling the power plug out of the wall.
+
+**This is exactly why respecting SIGTERM/SIGINT matters**: if an application ignores or fails to respond to the polite signals within a reasonable window, the operating system (or orchestrator) will eventually escalate to SIGKILL — and at that point, there's no opportunity to finish work or clean up at all.
+
+| **Signal** | **Number (typical)** | **Can be caught/ignored?** | **Typical sender** |
+| --- | --- | --- | --- |
+| `SIGINT` | 2 | Yes | A developer pressing Ctrl+C |
+| `SIGTERM` | 15 | Yes | Process managers/orchestrators (Kubernetes, systemd, PM2) |
+| `SIGKILL` | 9 | **No** | OS/orchestrator, as a last resort after SIGTERM is ignored or times out |
+
+## The Two-Step Graceful Shutdown Workflow
+
+On receiving SIGTERM/SIGINT, a well-behaved backend performs two major phases:
+
+### Step 1: Connection Draining
+
+**The restaurant-closing analogy**: when a restaurant needs to close, the staff don't turn off the lights and throw everyone out — they first stop letting new customers in, then give existing diners time to finish their meal, pay, and leave on their own.
+
+The backend equivalent, **connection draining**:
+
+1. **Stop accepting new connections/requests** immediately — this is always the first step, since it prevents the problem from growing while the existing work is being wrapped up.
+1. **Let in-flight work finish** — the requests/queries/connections already being processed continue to completion rather than being abruptly cut off.
+
+The specific mechanics vary by what kind of server is shutting down:
+
+- **HTTP servers** — stop accepting new HTTP requests; let already-received requests finish and send their responses normally.
+- **Database applications** — stop accepting new queries/transactions; let in-flight transactions either commit or roll back cleanly before closing connections.
+- **WebSocket servers** — notify connected clients the connection is closing, then close the socket — never close it silently out from under a connected client.
+
+### Timeout: The Hard Limit
+
+Connection draining can't wait indefinitely — there has to be a **hard timeout** (commonly ~30 seconds, sometimes 60, depending on the system) after which the process forcibly stops regardless of what's still in flight. This is a genuine design trade-off:
+
+- **Too short** → risks cutting off legitimate, still-in-progress work.
+- **Too long** → slows down every deployment and degrades overall system responsiveness.
+
+The right value depends on your application's typical request duration and your operational requirements — there's no universal correct number; a traditional REST backend might comfortably use 30 seconds, while long-lived WebSocket connections or long-running jobs may need a very different policy.
+
+**Production nuance worth knowing beyond the video**: in Kubernetes specifically, this whole flow is formalized — a pod is removed from a Service's routing endpoints (so no new traffic arrives) at roughly the same time SIGTERM is sent, an optional `preStop` hook can run first, and `terminationGracePeriodSeconds` sets the hard timeout before Kubernetes escalates to SIGKILL. **Readiness probes** are the practical lever that controls "stop sending me new traffic" independently of the signal itself — a shutting-down pod should start failing its readiness check immediately, even before it fully drains, so the load balancer routes around it right away.
+
+**Connection draining also requires coordination with infrastructure beyond the process itself** — load balancers need to stop routing new traffic to a draining instance, and **service discovery** (how a fleet of deployed services — backend, database, search index, etc. — locate and communicate with each other) needs to reflect that the instance is on its way out.
+
+### Step 2: Resource Cleanup
+
+Once in-flight work is finished (or the timeout hits), the application must explicitly release everything it acquired during its lifetime: **file handles, network connections, database connections, temporary files, caches**, and any other system resource.
+
+- **File handles** — the OS grants a process a handle when it opens a file; not releasing it leaks memory over time.
+- **Network connections** — same leak risk if left open; operating systems also cap how many file handles/connections a single process may hold open simultaneously.
+- **Database connections/transactions** — in-flight transactions must be explicitly **committed or rolled back** before the connection closes; leaving them dangling risks an inconsistent state, deadlocks, or data corruption. Backend-to-database communication runs over a pool of open TCP connections; before closing, the database first stops accepting new queries on those connections, finishes what's already running, and only then closes each connection in the pool.
+
+**Clean up in reverse order of acquisition.** If a Redis connection was established first, then a database connection, shut them down database-first, then Redis — this avoids tearing down a resource that a still-active operation depends on, mirroring how dependencies were built up in the first place.
+
+This entire step maps directly onto the **"disposability"** principle from the Twelve-Factor App methodology: processes should be able to start up fast and shut down gracefully, since infrastructure will restart, rescale, and redeploy them constantly — graceful shutdown is the concrete backend implementation of that principle.
+
+## Worked Example: A Go Backend's Graceful Shutdown
+
+The demo walks through a Go backend that:
+
+1. **Registers a signal handler** (via Go's `context`/signal-notification mechanism) that waits specifically for an interrupt/termination signal.
+1. On receiving it, calls a `shutdown()` function that runs the cleanup sequence **in order**:
+   - **Shut down the HTTP server** — the framework's own shutdown method internally stops accepting new connections and waits for existing ones to finish, before returning.
+   - **Close the database** — stops accepting new queries/transactions, finishes existing ones, then releases each pooled connection.
+   - **Close the background job processing system** (Redis-backed, via a job library like Asynq) — logs its own internal shutdown sequence ("waiting for all workers to finish," "all workers have finished," "exiting").
+1. Only after all of this completes does the process log a final "server exited properly" message and actually terminate.
+
+Triggering this locally with Ctrl+C (SIGINT) took roughly a second even with zero in-flight requests — the visible sequence in the logs (database closed → background job server stopped → workers finished → server exited) is the graceful shutdown procedure playing out step by step, exactly as designed. In practice, most frameworks/languages ship this kind of shutdown-handling code as a near-boilerplate pattern you adapt rather than write from scratch — but understanding the underlying why is what lets you configure timeouts, ordering, and edge cases correctly for your specific system.
+
+## Key Takeaways
+
+- **Graceful shutdown** means an application, on being told to stop, finishes in-flight work and releases its resources cleanly — instead of dying mid-operation and risking data corruption, duplicate side effects, or lost work.
+- Three signals matter: **SIGTERM** and **SIGINT** are polite requests (sent by process managers/orchestrators, and by a developer's Ctrl+C respectively) that a handler can catch and respond to; **SIGKILL** is an uncatchable, unconditional kill — the fallback if the polite signals go unanswered.
+- The shutdown sequence has two phases: **connection draining** (stop accepting new work, finish what's already in flight, all bounded by a hard timeout) and **resource cleanup** (release file handles, network connections, and database connections/transactions — in reverse order of acquisition).
+- Choosing the drain timeout is a real trade-off between cutting off legitimate work (too short) and slowing down every deployment (too long) — size it to your application's actual request durations.
+- In orchestrated environments (Kubernetes, etc.), graceful shutdown is coordinated with load balancers, service discovery, and readiness probes — not just the signal handler alone — so traffic actually stops arriving at an instance before it starts draining.
+- This is a close cousin of the Twelve-Factor App's **disposability** principle: since modern infrastructure restarts and rescales processes constantly, being safe to stop at any moment isn't optional — it's a basic requirement of running reliably in a distributed, frequently-redeployed environment.

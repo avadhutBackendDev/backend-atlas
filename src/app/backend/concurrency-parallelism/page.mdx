@@ -1,0 +1,139 @@
+export const metadata = {
+  title: "Concurrency & Parallelism: I/O-Bound vs CPU-Bound",
+  description: "What `async`/`await`, threads, and goroutines actually do beneath the syntax",
+}
+
+# Concurrency & Parallelism: I/O-Bound vs CPU-Bound
+
+What `async`/`await`, threads, and goroutines actually do beneath the syntax {{ className: 'lead' }}
+
+## Why This Matters
+
+Every backend system needs to handle multiple things at once — a web server that can only process one client request at a time is unusable the moment more than one user exists. Understanding how an operating system and a language runtime actually achieve this — rather than just knowing that keywords like `async`/`await` or `thread` "make things work concurrently" — builds a mental model that helps with debugging, architecture decisions, and reasoning about performance, regardless of which language or framework is in use. This isn't a list of techniques to apply directly; it's the foundation the rest of backend performance work sits on.
+
+## The Core Problem: Idle CPU During I/O Wait
+
+Consider a single API call: parse the request, run a database query, wait for the response, send a reply. That "wait for the response" window is the crux of this entire topic. Locally, a simple query might take 1–2ms; across availability zones, 20–30ms; across distant regions, up to 100ms. **The question this whole topic answers: what is the server's CPU doing during that wait?**
+
+**If processed naively (one request at a time, strictly sequential)**: nothing. The CPU sits idle.
+
+**Quantifying the waste**: a modern CPU executes roughly 3 billion instructions/second (~3 million per millisecond). A server idling for 100ms while waiting on a database response wastes the equivalent of ~300 million instructions it could have executed instead. Scaling this up: a typical mid-complexity API call might involve 3–5 database queries plus 1–2 external calls (email providers, Redis, etc.) — say 5 network operations averaging 50ms each, totaling **250ms spent waiting**, against perhaps only **10ms of actual CPU computation**. That means the server's hardware sits idle **~95% of the time** for a typical request — and since the overwhelming majority of backend work (database calls, file I/O, external APIs, logging) falls into this same "waiting" category, **more than 70% of a typical backend application's time is spent on I/O, not computation.**
+
+**Concurrency exists to solve exactly this problem**: use the CPU for other useful work during the 95% of the time any single request is just waiting.
+
+## Concurrency vs. Parallelism, Precisely Defined
+
+These are often conflated, but they describe genuinely different things:
+
+- **Parallelism** — executing multiple instructions **at the exact same moment**. This requires hardware support: at least two CPU cores, since a single core can only execute one instruction at any given instant.
+- **Concurrency** — **structuring** a program so multiple tasks can be started, paused, and resumed such that they all appear to make progress together — achievable with just **one** CPU core, because it's fundamentally about program/runtime structure, not raw simultaneous execution.
+
+**A useful phrasing**: parallelism is about doing multiple things at once; concurrency is about dealing with multiple things at once (even if, at any single instant, only one thing is actually executing).
+
+**Concretely, with one CPU core and two requests (A and B) arriving together**: A gets the CPU first, does some quick parsing/validation, then issues a database query — an I/O wait. The moment A no longer needs the CPU (it's just waiting on the network), the scheduler hands the CPU to B, which does its own processing and then also starts waiting on I/O. When A's database response arrives, A gets the CPU back to finish processing and respond; same for B afterward. **Both requests are "in progress" from the client's perspective the entire time — but at any single sliced moment, only one is actually using the CPU.** That's concurrency. If there were two cores instead, both A and B could genuinely execute at the exact same instant — that's parallelism.
+
+## I/O-Bound vs. CPU-Bound Work
+
+- **I/O-bound**: waiting for something external — network responses (database, external APIs), file system access, standard input/output. The CPU is powerless to speed these up; it can only wait.
+- **CPU-bound**: actual computation — parsing bytes, comparing values, running an algorithm — genuinely using CPU cycles.
+
+Most backend work is lightly CPU-bound (JSON parsing, basic validation — usually finished in a millisecond or two) but heavily **I/O-bound** overall. Genuinely heavy CPU-bound work in a typical backend is comparatively rare — image/video processing (matrix-heavy computation) and cryptographic operations (e.g. verifying a JWT signature) are the clearest examples.
+
+**The practical implication**: I/O-bound work benefits from **concurrency** (regardless of core count — the bottleneck isn't CPU capacity, it's waiting) — a backend needs this or it can't function under real load at all. CPU-bound work benefits from **parallelism** (more cores genuinely finishes the actual computation faster). Real backend systems generally need both, but the overwhelming majority of what makes a typical SaaS backend "concurrent" is solving the I/O-bound problem, not the CPU-bound one.
+
+## Two Fundamental OS-Level Mechanisms
+
+Every concurrency primitive you'll encounter in any language — goroutines, `async`/`await`, virtual threads — is ultimately built on one of two foundational mechanisms.
+
+### Threads
+
+A thread is an independent unit of execution provided by the **operating system**. Creating one allocates:
+
+- A **stack** (for function-call bookkeeping and local variables) — commonly up to ~8MB on Linux (mostly virtual/unallocated memory until actually needed, but still real overhead).
+- An **instruction pointer** — tracking exactly where execution currently is, so it can resume correctly after being paused.
+
+Threads are managed by an OS **scheduler**, which assigns each thread a **time slice** (commonly a few milliseconds) of CPU access, then pauses it (saving its state) and switches to another thread — this is called **preemptive scheduling**, because the scheduler can interrupt a thread whether or not it's "done."
+
+**Blocking behavior**: when a thread hits an I/O operation, it tells the OS it's blocked; the OS marks it as such, frees the CPU for a different thread, and marks the blocked thread "runnable" again once its I/O completes (though it may still wait its turn for actual CPU time after that).
+
+**Shared memory**: threads within the same process can directly read/write each other's heap-allocated data via pointers — fast, since no copying/serialization is needed, but this is also the root cause of race conditions (below). Threads in different processes, by contrast, are fully isolated from each other's memory, for security and stability reasons.
+
+**With multiple CPU cores, multiple threads can run in true parallel** — this is how threading achieves genuine parallelism, not just concurrency.
+
+**The real costs of threads:**
+
+1. **Memory** — each thread's stack costs real memory; 10,000 threads at even ~1MB each is ~10GB just for thread overhead, on top of everything else a server needs memory for.
+1. **Creation overhead** — creating a thread requires a system call into the OS kernel (allocating the stack, instruction pointer, scheduler bookkeeping) — microseconds to milliseconds per thread, non-trivial at request-per-thread scale.
+1. **Context-switch overhead** — every switch between threads means saving/restoring CPU registers and scheduler bookkeeping, costing roughly 1–10 microseconds per switch on modern hardware. With many threads being juggled constantly, this adds up to real, purely unproductive overhead — this is precisely why the "one thread per request" model struggles at high concurrency.
+
+### Event Loop
+
+Instead of many threads, the event-loop model typically uses **one thread**, achieving concurrency through structure rather than parallel execution. The cardinal rule: **never block the event loop** — because there's only one thread, blocking it stalls everything.
+
+**How it works**: when a task hits an I/O operation, instead of blocking, it registers a **callback** ("run this when the result is ready") and immediately hands control back to the event loop, which is free to pick up other pending work. Underlying OS mechanisms — **epoll** on Linux, **kqueue** on macOS — let the event loop efficiently monitor thousands of pending I/O operations simultaneously without needing a dedicated thread per connection. Each iteration of the loop checks which pending I/O operations have completed, runs their registered callbacks, and continues.
+
+**Why this is more efficient for I/O-bound work**: no context switching (there's only one thread), no per-thread stack memory overhead — the two largest costs of the threading model simply don't exist here. **The trade-off**: any genuinely CPU-heavy operation (say, 100ms+ of pure computation) blocks the entire event loop for that duration — nothing else can proceed. This is why event-loop-based languages (JavaScript being the canonical example) treat "never block the event loop" as a hard rule, and why callbacks/promises/`async`-`await` exist specifically as convenient syntax for expressing "give up control here, resume when this I/O completes" without writing raw callback registration by hand.
+
+## Worked Comparison: Threading Model vs. Event Loop
+
+**Threading model** (e.g. Python with OS threads): request A arrives → thread parses it → issues a DB query → the thread **blocks**, and the OS scheduler switches to another thread (perhaps handling request B, or a newly available thread) → when A's DB response returns, the OS wakes A's original thread, which resumes exactly where it left off and finishes processing. The pausing/resuming machinery is entirely OS-native (instruction pointers, stack state) and invisible to the code — it just looks like straight-line sequential code to a human reading it.
+
+**Event loop model** (e.g. JavaScript): request A arrives → gets parsed → the DB query is issued with a registered callback → control returns to the event loop immediately (not "waiting") → the loop picks up request B and does the same thing → on each loop iteration, it checks (via epoll/kqueue) which registered I/O operations have completed → when A's DB response is ready, A's callback runs, finishing its processing and sending its response; same later for B.
+
+**The historical evolution of this pattern in JavaScript** is illustrative: pre-ES6 code passed callbacks directly as function arguments — workable for one I/O step, but produces deeply nested "callback hell" once several sequential I/O steps are needed. `async`/`await` (post-ES6) is purely **syntactic sugar** over the same underlying callback mechanism — everything after an `await` is implicitly what would have been the callback, letting sequential-looking code express the same non-blocking behavior without manual nesting.
+
+## Go's Model: Goroutines (a Third Approach)
+
+Go uses neither pure OS threads nor a pure event loop — it uses **goroutines**, conceptually a virtual thread: lightweight, managed by the **Go runtime scheduler**, not the OS directly. Go's standard HTTP server spins up a **new goroutine per incoming request** (via the `go` keyword) — something that would be prohibitively expensive with real OS threads, but is cheap with goroutines.
+
+**How the mapping works** — this is an **M:N scheduling model**: a fixed, small number of real OS threads (`M`, controlled by `GOMAXPROCS`, typically matching CPU core count) each host a queue of many goroutines (`N`, potentially thousands or millions). When a goroutine blocks on I/O, the Go scheduler pauses it (a lightweight, mostly pointer-based operation — not the heavier OS-level context switch) and lets its host OS thread pick up a different goroutine from its queue. **This is why Go can comfortably run orders of magnitude more goroutines than the number of OS threads a traditional threading model could sustain** — the expensive part (real OS threads and their scheduling overhead) is capped at a small, fixed number, while the (comparatively) cheap part (goroutine switching) scales to enormous counts.
+
+Functionally, blocking behavior inside a goroutine looks the same as a blocking call inside a traditional thread from the code's perspective — the difference is entirely in what is doing the pausing/resuming underneath (the Go runtime's own scheduler, not the OS).
+
+## Async/Await Under the Hood: The State-Machine Model
+
+A useful mental model for what an `async` function actually compiles down to: a **state machine**. Each `await` marks a transition point — the function's execution is effectively split into discrete states, where:
+
+- State 0 runs until the first `await`, then registers the rest of the function as a callback and returns control to the event loop.
+- When that awaited operation resolves, execution resumes at state 1, runs until the next `await` (or the function's end), and so on.
+
+This explains two things that otherwise feel like arbitrary language rules:
+
+1. **`await` only works inside functions marked `async`** — because the function has to be structurally compiled into this state-machine form to support pausing/resuming at all; a non-`async` function was never transformed this way.
+1. **Why blocking the event loop is so damaging** — if a state's code never yields, the "machine" simply never transitions to the next state, and (in a single-threaded event loop) nothing else in the entire program can make progress either, since the one thread is stuck executing that state.
+
+## Concurrency Hazards: Race Conditions
+
+Nearly every category of concurrency bug traces back to **shared mutable state**.
+
+**The classic example — lost updates**: incrementing a counter is actually three operations (read current value → add 1 → write back). If two threads interleave these three steps (both read `0` before either writes back), the final result can be `1` instead of the expected `2` — one increment is silently lost. This is a **race condition**: the outcome depends on unpredictable timing between concurrent operations.
+
+**Race conditions aren't limited to multi-threaded code.** Even in a single-threaded, `async`/`await`-based event-loop system, a race condition can occur: consider a `withdraw(amount)` function that checks `balance >= amount`, then `await`s an async operation (e.g. a database call), and only after that await, subtracts `amount` from `balance`. If `withdraw(100)` is called twice concurrently against a balance of `100`: both calls pass the `balance >= amount` check before either has actually deducted anything (since the check happens before the `await`, and the `await` yields control back to the event loop before the deduction runs) — resulting in a final balance of `-100` instead of correctly rejecting the second withdrawal. **The single-threaded nature of the event loop does not, by itself, prevent race conditions** — any state accessed both before and after an `await` boundary is vulnerable, because arbitrary other code can run in between.
+
+**Common prevention mechanisms:**
+
+- **Locks/mutexes** — enforce **mutual exclusion**: only one thread/task may execute a protected section of code at a time; others must wait their turn to acquire the lock.
+- **Channels** (a hallmark Go idiom) — instead of multiple goroutines directly reading/writing a shared variable, they **pass messages** to a single goroutine that owns and updates that state exclusively — sidestepping shared-memory races entirely by design.
+- (Worth knowing beyond what the video covers): **atomic operations / compare-and-swap (CAS)** — lock-free primitives that let a value be updated only if it hasn't changed since it was last read, offering another way to avoid lost updates without the overhead of a full lock.
+
+**A relevant caveat for Python specifically** (not covered in the video, but a common point of confusion): CPython's **Global Interpreter Lock (GIL)** means that even with multiple OS threads, only one thread executes Python bytecode at a time — so traditional Python threads help with I/O-bound concurrency (since I/O waits release the GIL) but do **not** achieve true CPU-bound parallelism the way threads do in Go or Java; Python's `multiprocessing` module (separate processes, not threads) is the standard workaround for CPU-bound parallel work.
+
+## Summary: Choosing the Right Tool
+
+| **Workload type** | **Better fit** | **Examples** |
+| --- | --- | --- |
+| **I/O-bound** | **Concurrency** (event loop, `async`/`await`, goroutines, virtual threads) | Web servers, API gateways, services making many downstream calls, database-heavy applications |
+| **CPU-bound** | **Parallelism** (real OS threads across multiple cores) | Image/video processing, cryptography, heavy numerical computation |
+
+Most backend systems lean overwhelmingly toward the I/O-bound side — which is exactly why the industry has converged on lightweight concurrency abstractions (event loops, goroutines, virtual threads in modern Java) rather than naive one-thread-per-request models as the default for building backends. Understanding which category a given piece of work falls into — and therefore which underlying mechanism actually helps — is the practical payoff of this entire topic, more than memorizing any specific language's syntax.
+
+## Key Takeaways
+
+- The core problem concurrency solves: without it, a server's CPU sits **idle ~95% of the time** during a typical request, since most backend work is waiting on I/O (network, disk, external services), not computing.
+- **Parallelism** = executing multiple instructions at the literal same instant (requires multiple CPU cores). **Concurrency** = structuring a program so multiple tasks can be dealt with together, achievable even on a single core, by pausing/resuming work around I/O waits.
+- **I/O-bound work** (most backend work) benefits from concurrency regardless of core count; **CPU-bound work** (image processing, crypto) genuinely benefits from parallelism across multiple cores.
+- Two foundational mechanisms underlie virtually every concurrency primitive: **threads** (OS-managed, genuinely parallel across cores, but costly in memory, creation overhead, and context-switch time) and the **event loop** (single-threaded, non-blocking via OS primitives like epoll/kqueue, far lighter for I/O-bound work, but any blocking CPU-heavy operation stalls everything).
+- **Go's goroutines** are a third model — lightweight, runtime-managed "virtual threads" multiplexed (M:N) onto a small, fixed pool of real OS threads — letting Go spin up a goroutine per request cheaply, unlike a real-OS-thread-per-request model.
+- **`async`/`await` is syntactic sugar over callbacks**, conceptually compiling a function into a **state machine** that transitions at each `await` — which is exactly why `await` only works inside `async` functions, and why blocking the event loop halts the entire program's progress.
+- **Race conditions** arise from shared mutable state and aren't limited to multi-threaded code — even single-threaded `async`/`await` code can race if state is read before an `await` and written after it, since arbitrary other code can run in the gap. Locks/mutexes and message-passing (Go channels) are the standard mitigations.
+- The practical skill this topic builds: correctly identifying whether a given piece of work is I/O-bound or CPU-bound, and reaching for the mechanism suited to that category — not memorizing any one language's concurrency keywords in isolation.

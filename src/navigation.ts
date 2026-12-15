@@ -20,7 +20,7 @@ export interface NavGroup {
 }
 
 export interface Track {
-  id: 'java' | 'node' | 'system-design'
+  id: 'backend' | 'java' | 'node' | 'system-design'
   title: string
   shortTitle: string
   href: string
@@ -29,6 +29,104 @@ export interface Track {
 }
 
 export const tracks: Array<Track> = [
+  {
+    id: 'backend',
+    title: 'Backend from First Principles',
+    shortTitle: 'Backend',
+    href: '/backend',
+    description:
+      'Language-agnostic backend fundamentals: HTTP, routing, auth, APIs, databases, caching, security and scaling.',
+    groups: [
+      {
+        title: 'Getting Started',
+        links: [
+          { title: 'Overview', href: '/backend' },
+          { title: 'Roadmap', href: '/backend/roadmap' },
+          { title: 'What is a Backend?', href: '/backend/what-is-a-backend' },
+        ],
+      },
+      {
+        title: 'Foundations',
+        links: [
+          { title: 'HTTP', href: '/backend/http' },
+          { title: 'Routing', href: '/backend/routing' },
+          {
+            title: 'Serialization & Deserialization',
+            href: '/backend/serialization',
+          },
+        ],
+      },
+      {
+        title: 'Building APIs',
+        links: [
+          {
+            title: 'Authentication & Authorization',
+            href: '/backend/authentication-authorization',
+          },
+          {
+            title: 'Validation & Transformation',
+            href: '/backend/validation-transformation',
+          },
+          {
+            title: 'Controllers, Services & Middleware',
+            href: '/backend/controllers-services-repositories',
+          },
+          { title: 'REST API Design', href: '/backend/rest-api-design' },
+        ],
+      },
+      {
+        title: 'Data & Performance',
+        links: [
+          { title: 'Databases with Postgres', href: '/backend/postgres' },
+          { title: 'Caching', href: '/backend/caching' },
+          {
+            title: 'Task Queues & Background Jobs',
+            href: '/backend/task-queues',
+          },
+          {
+            title: 'Full-Text Search (Elasticsearch)',
+            href: '/backend/elasticsearch',
+          },
+        ],
+      },
+      {
+        title: 'Production',
+        links: [
+          {
+            title: 'Error Handling & Fault Tolerance',
+            href: '/backend/error-handling',
+          },
+          {
+            title: 'Configuration Management',
+            href: '/backend/configuration-management',
+          },
+          {
+            title: 'Logging, Monitoring & Observability',
+            href: '/backend/logging-monitoring-observability',
+          },
+          { title: 'Graceful Shutdown', href: '/backend/graceful-shutdown' },
+          { title: 'Backend Security', href: '/backend/security' },
+        ],
+      },
+      {
+        title: 'Scaling',
+        links: [
+          {
+            title: 'Scaling & Performance, Part 1',
+            href: '/backend/scaling-performance-part-1',
+          },
+          {
+            title: 'Scaling & Performance, Part 2',
+            href: '/backend/scaling-performance-part-2',
+          },
+          {
+            title: 'Concurrency & Parallelism',
+            href: '/backend/concurrency-parallelism',
+          },
+        ],
+      },
+    ],
+  },
   {
     id: 'java',
     title: 'Java & Spring Boot',

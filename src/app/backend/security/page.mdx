@@ -1,0 +1,272 @@
+export const metadata = {
+  title: "Backend Security: Everything You Need to Know",
+  description: "The one question that explains almost every vulnerability: where did the developer make an assumption?",
+}
+
+# Backend Security: Everything You Need to Know
+
+The one question that explains almost every vulnerability: where did the developer make an assumption? {{ className: 'lead' }}
+
+## The Mindset: Thinking Like an Attacker
+
+Security is one of the few topics where getting it wrong doesn't just produce a bug — it produces financial, legal, and reputational damage. It's also a genuinely vast domain: browser security, network security, OS/server security, and application (backend) security are all distinct fields. This note stays scoped to **backend application security** — vulnerabilities that arise from the code a backend engineer actually writes.
+
+**The goal here isn't a checklist of techniques to implement tomorrow — it's a mindset.** No application is ever "fully secure" — languages, libraries, and attack techniques keep evolving, so the target is a permanent, low-grade paranoia, not a finished state.
+
+**The single question that explains nearly every vulnerability in this note**: where did the developer make an assumption? Attackers don't care about your framework or language — they care about exactly one thing: which inputs, boundaries, or trust relationships did the developer assume would behave nicely? Assuming users will fill in forms correctly, that requests only ever come from your own frontend, or that nobody will open the browser's network tab and start editing parameters — all of these are reasonable assumptions under a deadline, and all of them are exactly what an attacker probes first, precisely because they're common.
+
+## Injection Attacks: The Root Cause
+
+### Why Injection Attacks Happen: Crossing Language Boundaries
+
+A backend application constantly speaks **multiple languages for multiple contexts**: SQL to talk to a database, HTML/CSS/JS when serving frontend assets, shell commands when interacting with the operating system. Each of these languages has its own grammar, and its own special characters that separate commands from data (quotes, semicolons, comment markers, etc.).
+
+**Injection vulnerabilities happen when user input — which arrives in one language's context — crosses into another language's context, and characters that are meaningful in the *target* language get interpreted as code instead of as plain data.** This single idea — data being confused for code — is the root cause of essentially every injection attack, regardless of which specific technology is involved.
+
+### SQL Injection
+
+Consider a login query built by naive string concatenation:
+
+```sql
+SELECT * FROM users WHERE email = '<user input>'
+```
+
+**Happy path**: a user submits `alice@gmail.com`, producing `WHERE email = 'alice@gmail.com'` — works exactly as intended.
+
+**Malicious input**: `' OR '1'='1' --`
+
+This produces:
+
+```sql
+SELECT * FROM users WHERE email = '' OR '1'='1' --'
+```
+
+Breaking this down:
+
+- The leading `'` closes the string literal the server opened — the query so far reads `WHERE email = ''` (a false condition).
+- `OR '1'='1'` is always true — since the whole condition is `(false) OR (true)`, the entire `WHERE` clause evaluates to true.
+- `--` is SQL's comment marker — everything after it (including the trailing quote the server would have appended) is ignored, so there's no syntax error.
+
+**Net effect**: the query becomes equivalent to `SELECT * FROM users` — returning **every row in the table**, including every other user's data, with no valid credentials required.
+
+**It gets worse.** The same technique can append a second statement entirely:
+
+```txt
+' ; DROP TABLE users; --
+```
+
+→ `SELECT * FROM users WHERE email = ''; DROP TABLE users; --'` — the first statement returns nothing, but the second **deletes the entire table**. (In practice, many modern drivers block stacked/multi-statement execution by default as a safety net — but this shouldn't be relied upon as your actual defense.)
+
+Beyond deletion, a skilled attacker can use `UNION` to pull data from unrelated (potentially more sensitive) tables, or use database-specific functions to read server files or, in some misconfigurations, execute OS commands via the database itself.
+
+**Mitigations:**
+
+1. **Parameterized queries (prepared statements)** — the actual fix. Instead of building one string with the query and user data mashed together, the query template and the data are sent to the database **separately**:
+
+```txt
+-- template — contains no user data at all
+SELECT * FROM users WHERE email = $1
+db.query(statement, [userInput])   -- userInput passed as a separate argument
+```
+
+The database treats whatever fills `$1` **purely as a string value**, never as SQL syntax — a literal quote character inside it has no special meaning at all. Malicious input like `' OR '1'='1' --` simply becomes a garbage string being compared against `email`, matching nothing. **Every modern database driver and ORM uses parameterized queries by default** — you'd have to deliberately bypass this safety to become vulnerable, which is exactly why this specific attack is less common today than it used to be, but the underlying reasoning is still essential to understand.
+
+1. **Least-privilege database credentials** — the connection user your backend uses should typically only have **DML** (Data Manipulation Language: `INSERT`/`UPDATE`/`DELETE`/`SELECT`) permissions, not **DDL** (Data Definition Language: `DROP`/`ALTER`/`CREATE`) — so even a successful injection can't destroy schema-level structures.
+
+### NoSQL Injection
+
+Document databases like MongoDB aren't immune just because they don't use SQL. MongoDB queries are JSON-like objects, and **query operators** (`$ne`, `$gt`, `$exists`, etc.) are themselves expressed as nested objects with `$`-prefixed keys. If an application passes a client-controlled object (not just a string value) directly into a query — e.g. accepting `{"password": {"$ne": null}}` as the "password" field instead of a plain string — the attacker controls the query's structure, not just a value, and can smuggle in operators that bypass the intended check entirely (e.g. "password not-equal-to null" matches almost anything). The fix mirrors SQL's: never let user-controlled input define query structure — validate that expected fields are the primitive types you expect (strings, numbers), not arbitrary objects.
+
+### Command Injection
+
+The same root cause, targeting the **operating system** instead of a database. Example: a backend accepts an image upload and shells out to a CLI tool (e.g. `ffmpeg`) to process it, using the user-supplied output filename directly:
+
+```txt
+ffmpeg -i input.jpg -height 120 -width 220 -o <user-supplied filename>
+```
+
+If the "filename" is actually `output.jpg; rm -rf /`, and the whole string is passed to a shell interpreter, the semicolon ends the intended command and starts a second, attacker-controlled one — with potentially catastrophic effects (deleting files, piping output to another destructive command, backgrounding a persistent process, etc.).
+
+**Fix**: use your language's APIs that pass **the command and its arguments as separate, discrete values** (an argument array), never as one interpolated string handed to a shell. When arguments are passed this way, the OS process receives them as literal data — never re-interpreted by a shell — so embedded shell metacharacters have no special meaning.
+
+### The General Prevention Principle
+
+Across SQL, NoSQL, and command injection, the fix is structurally identical: **never build an executable string by mixing control syntax with user input.** Always prefer an API that lets you supply the structure/template and the data as two separate things — parameterized queries for SQL, structured query objects (with strict type validation) for NoSQL, argument arrays for shell commands. Whenever you catch yourself concatenating user input into something another system will parse and execute, stop and look for the parameterized alternative — it almost always exists.
+
+## Authentication Vulnerabilities
+
+**Authentication** answers: which row in the users table does this request correspond to? Getting it wrong lets an attacker impersonate real users, read their private data, or steal their money.
+
+### Should You Build Your Own Auth?
+
+**Strong recommendation: use a managed auth provider (Clerk, Auth0, etc.) rather than building the full production auth flow yourself**, unless you have a specific reason not to. The naive JWT-sign-verify-cookie flow is genuinely simple to build — but a real production system also needs: session revocation across devices, secure password storage, social login (OAuth) that correctly merges identities across sign-in methods, RBAC/ABAC-style permissions, and constant response to newly discovered attack techniques. A dedicated provider has a team whose entire job is exactly this, and the cost is usually far cheaper than the engineering time (and the security risk) of building it yourself — worth revisiting your own implementation once usage justifies the provider's bill (e.g. once you're at a scale with real revenue to offset a $10–20K/month bill). Either way, understanding how auth actually works — what follows here — is what lets you configure any provider correctly and reason about what could still go wrong.
+
+### Password Storage
+
+- **Plain text (never do this)** — if the database is ever breached (and breaches happen to companies of every size, for many reasons — insider threats, third-party compromise, etc.), every password leaks directly. Since a large majority of users reuse passwords across sites, a single breach cascades into account takeovers elsewhere on the internet.
+- **Hashing** — a hash function takes input of any length and always returns output of a fixed length; the same input always produces the same output; and — critically — it's **one-way**: recovering the input from the output is computationally infeasible. Store the hash of a password, never the password itself; on login, hash the submitted password and compare hashes.
+- **Rainbow tables defeat plain hashing** — attackers precompute hashes for common passwords (`123456`, `password`, etc.) and simply look up a leaked hash in that table. If it matches, the original password is instantly known — hashing alone doesn't stop this for common/weak passwords.
+- **Salting fixes the rainbow-table problem** — generate a unique, cryptographically random string (a **salt**) per user, store it alongside the hash, and hash `password + salt` together instead of the password alone. Now identical passwords across different users produce different hashes, so no precomputed table can match them — an attacker would have to build a new rainbow table per salt, which defeats the entire economic point of precomputation.
+- **Brute-force resistance via slow hashing** — modern GPUs compute billions of general-purpose hashes (MD5, SHA-256) per second, making offline brute-forcing of salted-but-fast hashes still feasible at scale. This is exactly why **general-purpose hash functions must never be used for passwords** — instead, use purpose-built **slow hashing algorithms**: **bcrypt** (the long-standing default) or **Argon2id** (the current best-practice standard). These expose a **cost/work factor** that deliberately controls how slow the hash is to compute (e.g. 100ms–500ms per hash) — negligible for a real user logging in, but devastating for an attacker trying billions of guesses, reducing their throughput from ~10⁹/sec to a handful per second and turning a days-long attack into one that would take decades.
+
+**Good resource**: [Lucia Auth](https://lucia-auth.com/) — no longer a library, but excellent documentation/guidance for implementing authentication using current best practices, worth reading independently of whether you use it directly.
+
+### Sessions (Stateful Authentication)
+
+On successful login, the server:
+
+1. Generates a **cryptographically random session identifier** (ideally 128–256 bits) — long and random enough that guessing it is astronomically infeasible (more possible values than atoms in the observable universe, at 128+ bits).
+1. **Stores it server-side** (Redis for speed, or a primary database) along with metadata: which user it belongs to, creation time, expiry, IP address, and user agent (for showing "recent sign-ins" and enabling security review).
+1. **Sends the identifier to the browser as a cookie**, which the browser automatically attaches to every subsequent request — letting the server look up the associated user on each request.
+
+**Critical cookie flags for any session/auth cookie:**
+
+| **Flag** | **Purpose** |
+| --- | --- |
+| `HttpOnly` | Prevents any JavaScript (including malicious script injected via an XSS vulnerability) from reading the cookie's value at all. |
+| `Secure` | The browser only ever transmits the cookie over HTTPS — never over unencrypted HTTP, where it could be intercepted on public Wi-Fi or by a compromised network hop. |
+| `SameSite` | Controls cross-origin cookie transmission: `Strict` (only sent for same-site requests — the safest default), `Lax` (sent for top-level navigation but not for cross-site image/iframe-triggered requests — the common browser default), `None` (sent everywhere, requires `Secure` — avoid for session cookies). `Strict`/`Lax` are what prevent CSRF (see below) from working against a properly configured cookie. |
+
+### JSON Web Tokens (JWTs) — Stateless Authentication
+
+Instead of storing session data server-side and giving the client just an opaque ID, a JWT **contains the session data itself**, cryptographically signed so tampering is detectable.
+
+A JWT has three parts: **header** (signing algorithm), **payload** (claims — e.g. `sub` for user ID, `iat` for issued-at time, plus any custom claims like `isAdmin`), and **signature** (header + payload, signed with a server-held secret). On each request, the server verifies the signature against the secret; if valid, the claims are trusted as untampered.
+
+**Advantage**: no database/cache lookup needed to authenticate a request — the token is self-contained, which simplifies horizontal scaling.
+
+**Real drawbacks:**
+
+- **Revocation is hard.** Once issued, a JWT can't be "deleted" from the client the way a server-side session row can — the server has no way to immediately invalidate a specific token still held by a client. If a user reports account compromise, a pure-JWT system has no clean way to instantly log them out everywhere.
+  - **Workaround 1 — blacklisting**: track revoked token IDs server-side (in Redis, etc.) and reject requests carrying them — but this reintroduces exactly the server-side state JWTs were meant to avoid.
+  - **Workaround 2 — short-lived access token + longer-lived refresh token**: issue a short-lived (~5–10 min) **access token** for regular requests, plus a longer-lived (~1–7 day) **refresh token** stored safely by the client. When the access token expires (`401`), the client exchanges the refresh token for a new pair. A compromised access token is only useful for minutes; a compromised refresh token is bounded by its own expiry and can be checked against server-side state at exchange time.
+- **The payload is only Base64-encoded, not encrypted** — anyone can decode and read it (tampering is what's prevented, not visibility). **Never store sensitive data in JWT claims.**
+- **Storage location is still an open problem** — `localStorage` is readable by any JavaScript, so it's vulnerable to XSS; cookies need the same `HttpOnly`/`Secure`/`SameSite` protections as session-based auth anyway — at which point you've mostly recreated the session-cookie approach without its clean revocation story.
+
+**Practical recommendation**: prefer **stateful (session-based) authentication** unless you have a genuine horizontal-scaling requirement — and even then, a distributed store like Redis handles that requirement for sessions just fine. If you do use JWTs, keep access-token lifetimes short (minutes, not days), implement the refresh-token flow with server-side tracking, and always store tokens in `HttpOnly` cookies rather than `localStorage`.
+
+### Rate Limiting for Authentication
+
+Without rate limiting, an attacker can attempt unlimited password guesses — either succeeding at account takeover, or simply overwhelming the server with request volume. Auth endpoints should be **more restrictive** than general endpoints, and ideally layered:
+
+| **Layer** | **What it limits** | **Weakness it addresses** | **Weakness it doesn't cover** |
+| --- | --- | --- | --- |
+| **Per-IP** | Requests per IP per time window (e.g. 10/min) | Simple automated attacks from one source | Shared-IP false positives (NAT/universities); attackers using botnets/proxies/rotating IPs |
+| **Per-account** | Failed attempts per account (e.g. 5 per 15 min → lock) | Credential-stuffing against one target account | "Password spraying" — one common password tried across many accounts, each only once |
+| **Global** | Total (failed) login attempts system-wide per window | Distributed, multi-IP, multi-account attacks that evade the layers above | — (this is the backstop; a spike here should trigger alerts and active mitigation like CAPTCHAs or IP blocking) |
+
+Layering these forces an attacker to defeat all three simultaneously — a much higher bar than beating any single mechanism.
+
+## Authorization Vulnerabilities
+
+**Authorization** answers a different question than authentication: now that we know who this is, what are they allowed to do? The dangerous confusion isn't between the two concepts — every engineer understands the definitions — it's the **implementation gap**: passing an authentication check gets mistakenly treated as blanket permission to access anything, when it should only ever grant access to that specific user's own resources.
+
+### Broken Object-Level Authorization (BOLA / IDOR)
+
+**The bug**: an endpoint checks that the user is authenticated and holds the right role/permission (e.g. "can read books"), but the actual database query doesn't also filter by ownership — e.g. `SELECT * FROM books WHERE id = 5` instead of `SELECT * FROM books WHERE id = 5 AND user_id = $currentUser`. Any authenticated user who simply changes an ID in a request (`/books?id=5` → `/books?id=6`) can access another user's data — invoices, financial records, anything keyed by a guessable or enumerable ID.
+
+**Fix**: scope every database operation — not just reads, but updates, deletes, and inserts too — to the requesting user's actual ownership/permission, all the way down to the repository layer. Passing checks at the routing layer is necessary but never sufficient on its own.
+
+**A subtler pitfall — information leakage via error codes**: a "helpful" implementation might fetch the resource first, check ownership, and return `403 Forbidden` if it doesn't match. This is technically correct HTTP semantics, but it **confirms the resource exists** to anyone probing IDs — letting an attacker enumerate real resource IDs even without ever gaining access, setting up a later social-engineering attack. **Better**: query with the ownership filter baked directly into the `WHERE` clause; if no row matches (because it doesn't exist or because it belongs to someone else), return a uniform **`404 Not Found`** either way — an attacker can no longer distinguish "doesn't exist" from "exists but isn't yours."
+
+### Broken Function-Level Authorization (BFLA)
+
+**The bug**: a sensitive function (e.g. an admin endpoint listing all invoices) is protected only by not publicizing its URL — **"security through obscurity."** Any authenticated user who discovers or guesses the URL (e.g. by watching network traffic) gets full access, since there's no actual role check.
+
+**Fix**: add an explicit **role-based check** (not just a permission check) — e.g. `read_invoices` permission is legitimately shared by both regular users and admins, but only a request carrying the `admin` role should be allowed to hit the unscoped, all-invoices endpoint. A dedicated role-checking middleware, separate from generic permission checks, is what closes this gap.
+
+### Insecure Direct Object References (IDOR) via Sequential IDs
+
+Using predictable, sequential primary keys (`101`, `102`, `103`, …) in URLs (`/invoices/102`) lets an attacker trivially enumerate the existence of every resource in the system just by incrementing a number — even before any authorization bug is exploited. **Fix**: use **UUIDs** as primary keys (or at least as external-facing identifiers) — random and non-enumerable, at some (generally acceptable) indexing/storage-size trade-off worth reading about separately.
+
+### Mental Model: Horizontal vs. Vertical Authorization Attacks
+
+- **Horizontal** — User A accessing User B's resources (the BOLA/IDOR pattern above) — the attack widens across users at the same privilege level.
+- **Vertical** — a lower-privileged user accessing higher-privileged functionality (the BFLA pattern) — the attack widens up the privilege hierarchy.
+
+Nearly every authorization vulnerability fits one of these two shapes — a useful mental shortcut instead of memorizing a long list of named CVOs/vulnerability classes.
+
+### Prevention Framework
+
+1. **Centralize authorization logic** — one consistent place every request passes through, rather than scattered, inconsistent checks that are easy to forget in new code paths.
+1. **Default deny** — anything not explicitly allowed should be denied by default. This means new endpoints/resources are safe automatically, even before anyone remembers to add explicit rules for them.
+1. **Test authorization explicitly, and automate it** — don't just test the happy path. Dedicated, automated tests should assert that User A cannot reach User B's data, that a regular member cannot reach admin functionality, and that unauthenticated requests are rejected — run on every change via CI, so a future refactor can't silently reopen a closed hole.
+1. **Audit logging** — log every access to sensitive resources/endpoints, and specifically flag failed authorization attempts as potential security incidents, so probing behavior is visible before it becomes a successful breach.
+
+## Cross-Site Scripting (XSS)
+
+**XSS** occurs when an attacker gets their JavaScript to execute inside a legitimate user's browser, in the trust context of your site. Once that happens, the malicious script can do anything JavaScript running on your page could legitimately do: read page content and cookies (unless `HttpOnly`), exfiltrate session/local-storage data to an attacker-controlled server, redirect to phishing pages, or rewrite page content to trick the user.
+
+**Stored XSS example**: a comment/discussion feature accepts user-submitted Markdown, converts it to HTML, and injects that HTML directly into the DOM (e.g. via React's `dangerouslySetInnerHTML` — deliberately named to flag the risk) for every viewer of that comment. If the Markdown→HTML pipeline doesn't strip dangerous tags, an attacker can smuggle a `<script>` tag into stored content — and it will execute in **every other user's browser** who views that comment, since the browser can't tell attacker-supplied script from legitimate page script once it's in the DOM.
+
+The root cause is identical to injection attacks generally: **user-provided content being treated as code (HTML/JS) instead of data**, just occurring in the browser instead of the database layer.
+
+**Prevention:**
+
+1. **Sanitize user-generated content before storing/rendering it** — strip or escape dangerous tags/attributes (`<script>`, event handlers like `onerror=`, etc.) — the actual fix, applied at the point content enters your system.
+1. **Content Security Policy (CSP)** — an HTTP response header instructing the browser exactly which script sources it's allowed to execute (e.g. "only scripts from our own domain," "no inline scripts at all"). CSP is a **secondary/defense-in-depth layer, not a substitute for sanitization** — it's what catches an XSS payload that somehow slipped past your primary defenses, not the primary defense itself.
+
+(Reflected XSS — a script tag reflected back via a URL parameter — and DOM-based XSS work through the same fundamental mechanism as stored XSS: unsanitized input ending up interpreted as executable script in the page's DOM.)
+
+## Cross-Site Request Forgery (CSRF)
+
+**How it works**: cookies are sent automatically by the browser for any request to the domain they belong to, regardless of which site initiated that request. If a user is logged into `bank.com` (holding its session cookie) and then visits a malicious `evil.com` page that auto-submits a form (or triggers a request via an image tag) targeting `bank.com`, the browser attaches the legitimate session cookie to that forged request — and `bank.com`'s server, seeing a validly authenticated request, processes it as if the real user intended it.
+
+**Why this is a lower-priority concern with modern stacks**: the `SameSite` cookie attribute (covered above) — `Strict` or `Lax`, which is the modern browser default — already blocks the cross-site cookie inclusion that CSRF fundamentally depends on. **CORS** configuration adds a secondary layer, rejecting cross-origin requests the browser doesn't consider safe. Legacy systems using outdated cookie defaults are still exposed, but a modern stack with sane defaults is largely protected by default — CSRF is worth understanding conceptually, but isn't where most new vulnerabilities in current systems come from.
+
+## Misconfiguration
+
+### Secrets Management
+
+Never commit secrets (API keys, database passwords, encryption keys, JWT signing secrets) to source control — anyone with repository access (including anyone who ever gains it in the future) can read them, and **deleting a leaked secret from a later commit doesn't remove it from history** — it must be **rotated** (replaced with a new value), not just deleted. Store secrets in environment variables or a dedicated secrets manager (AWS Parameter Store, HashiCorp Vault, etc.).
+
+### Debug Mode in Production
+
+Development environments typically run at `debug` log level — verbose stack traces, raw SQL queries, connection-pool internals, and potentially sensitive user data all get logged. **This must never carry over to production** (log level should be `info` or higher there) — if production logs are ever breached while running at debug verbosity, an attacker gains deep insight into your code structure, database schema, and potentially raw sensitive data, none of which they should ever be able to see.
+
+### Security Headers
+
+Beyond CSP, other HTTP response headers close off entire attack classes cheaply:
+
+- **`X-Frame-Options`** (or the CSP `frame-ancestors` directive) — prevents other sites from embedding yours in an `<iframe>`, which blocks **clickjacking**: an attacker overlaying invisible UI on top of your legitimately-rendered page inside their own iframe, tricking a user into clicking something they didn't intend to (e.g. "confirm transfer") while believing they're interacting with the attacker's page.
+- Most modern web frameworks (Express, Echo, Gin, Django, etc.) ship a **security-headers middleware** that configures the full standard set (CSP, frame options, and others) in a single line — there's rarely a good reason to hand-roll these from scratch.
+
+## The Unifying Principle: Boundaries and Defense in Depth
+
+Every vulnerability covered here — injection, broken auth, broken authz, XSS, CSRF, misconfiguration — reduces to the same underlying pattern: **data crossing a boundary** (between systems, privilege levels, programming languages, or markup contexts) **without being treated with the caution that crossing demands.** Every time data moves across one of these trust boundaries, that's exactly the moment a vulnerability can be introduced.
+
+No single defense (CSP, CORS, security headers) is fully robust on its own — their real value is as **layers**. If one layer has a gap, an attacker still has to defeat every other layer before causing real harm — which is a dramatically higher bar than defeating any single mechanism. Round this out with **monitoring and logging** for anomalous activity, so a partially-successful attack is caught and investigated rather than going unnoticed.
+
+**Ultimately, security isn't a feature you implement once — it's a mindset applied to every line of code**: always ask what boundary is being crossed here, and what assumption is being made about the data on the other side of it.
+
+## Further Resources
+
+- **[PortSwigger Web Security Academy](https://portswigger.net/web-security)** — free, comprehensive, hands-on labs covering SQL injection, XSS, CSRF, clickjacking, SSRF, OS command injection, authentication/OAuth/JWT vulnerabilities, and far more than any single video could cover — genuinely one of the best free resources in this space.
+- **OWASP Top 10** — the standard, periodically-updated list of the most critical web application security risks. The current (2021) list:
+
+| **#** | **Category** |
+| --- | --- |
+| A01 | Broken Access Control (covers BOLA, BFLA, IDOR) |
+| A02 | Cryptographic Failures |
+| A03 | Injection |
+| A04 | Insecure Design |
+| A05 | Security Misconfiguration |
+| A06 | Vulnerable and Outdated Components |
+| A07 | Identification and Authentication Failures |
+| A08 | Software and Data Integrity Failures |
+| A09 | Security Logging and Monitoring Failures |
+| A10 | Server-Side Request Forgery (SSRF) — tricking a server into making requests to unintended internal/external destinations on the attacker's behalf |
+
+- **OWASP Cheat Sheet Series** — focused, practical guidance per topic (authentication, session management, and dozens more) — good/bad practice comparisons drawn from real-world incidents.
+
+## Key Takeaways
+
+- Nearly every backend security vulnerability traces back to one question: **where did the developer assume the input, the user, or the request's origin would behave nicely?**
+- **Injection attacks** (SQL, NoSQL, command) all share one root cause — user data crossing into a context where it gets interpreted as executable code — and share one fix pattern: always separate the query/command **template** from the **data**, never concatenate them into one string.
+- **Password security** is a layered stack: never plain text → hash it → salt the hash to defeat rainbow tables → use a deliberately slow hashing algorithm (bcrypt/Argon2id) to make brute-forcing computationally infeasible even after a breach.
+- **Sessions vs. JWTs**: prefer stateful, server-side sessions (with `HttpOnly`/`Secure`/`SameSite` cookies) for easy, clean revocation; if you must use JWTs, keep access tokens short-lived and pair them with a tracked refresh-token flow.
+- **Authorization bugs** (BOLA, BFLA, IDOR) come from confusing "the user is authenticated" with "the user can access anything" — the fix is scoping every database operation to actual ownership/role, all the way to the query itself, plus returning uniform `404`s instead of `403`s to avoid confirming a resource's existence to a prober.
+- **XSS** happens when user content is rendered as code instead of escaped as data; sanitize aggressively at the point content enters your system, and treat CSP as a backstop, not a substitute.
+- **CSRF** is largely neutralized by default in modern stacks via `SameSite` cookies and CORS — still worth understanding, but a lower priority than it once was.
+- **Misconfiguration** (leaked secrets, debug-level production logs, missing security headers) is often the easiest and cheapest category to fix, and just as damaging when ignored.
+- The unifying idea: **treat every boundary crossing — between systems, privilege levels, or languages — as a moment that demands explicit caution**, and layer your defenses so no single mistake is catastrophic on its own.

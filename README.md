@@ -1,7 +1,8 @@
 # Backend Atlas
 
-Personal backend engineering notes, organised into three tracks:
+Personal backend engineering notes, organised into four tracks:
 
+- **Backend from First Principles** (`/backend`), written from the [Backend from First Principles](https://youtube.com/playlist?list=PLui3EUkuMTPgZcV0QhQrOcwMPcBCcd_Q1) YouTube playlist
 - **Java & Spring Boot** (`/java`)
 - **Node.js & Express** (`/node`)
 - **System Design** (`/system-design`)
@@ -35,6 +36,7 @@ src/
   app/
     page.mdx             Home
     writing-notes/       Component cheat sheet
+    backend/             Backend from First Principles notes
     java/                Java & Spring Boot notes
     node/                Node.js & Express notes
     system-design/       System Design notes

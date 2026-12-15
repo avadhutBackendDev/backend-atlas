@@ -1,0 +1,91 @@
+export const metadata = {
+  title: "What is a Backend?",
+  description: "How they work, and why every real application needs one",
+}
+
+# What is a Backend?
+
+How they work, and why every real application needs one {{ className: 'lead' }}
+
+## Introduction
+
+Every application you use — a shopping app, a banking app, a social media platform — is really two systems working together: the part you see and touch (the **frontend**), and the part working behind the scenes to make everything actually function (the **backend**). This note covers three things: **what** a backend is, **how** it works, and **why** it's needed at all — with a focus on the ideas, not any specific language or framework, since those change constantly but the underlying concepts don't.
+
+## What Is a Backend?
+
+The **backend** is the server-side of an application — the part that runs on a server, not on the user's device. It handles application logic, database interactions, authentication, and server configuration. Users never see the backend directly; they only experience its effects through the frontend.
+
+**Analogy:** if the frontend is the storefront of a shop — the shelves, the signage, what a customer walks through — the backend is the warehouse, the staff, and the record-keeping system that make the storefront actually work. The customer never sees the warehouse, but nothing on the shelf would exist without it.
+
+### The core pieces that make up a backend
+
+- **Server** — a machine (physical or cloud-hosted) that listens for incoming requests from clients (browsers, mobile apps, other servers) and sends back responses.
+- **Application logic** — the code that decides what to do with a request: validate it, apply business rules, decide what to fetch or change, decide what to send back.
+- **Database** — where data actually lives between requests: user accounts, orders, messages, inventory. Without persistent storage, an app's data would vanish the moment the server restarted.
+- **APIs** — the structured contract (often REST or GraphQL) that lets frontends (or other backend services) talk to this backend in a predictable way.
+- **Authentication & authorization** — verifying who is making a request, and what they're allowed to do.
+- **Infrastructure** — the hosting environment: web servers, load balancers, cloud platforms that keep everything running and able to scale.
+
+## How Does a Backend Actually Work?
+
+Take a concrete example: a user clicks **"Log In."** Here's what happens, step by step:
+
+1. The frontend sends a request to the backend — something like *"verify this username and password."*
+1. The backend receives the request and runs the relevant logic (e.g. look up the user, check the password hash).
+1. The backend queries the **database** to check the credentials actually match a stored record.
+1. The backend sends a response back — "login successful" (often with a token) or "invalid credentials."
+1. The frontend updates the UI based on that response — redirecting to a dashboard, or showing an error message.
+
+A simplified version of that request/response exchange looks like this:
+
+```txt
+POST /api/login
+Content-Type: application/json
+ 
+{ "username": "alice", "password": "••••••••" }
+ 
+--- server responds ---
+ 
+200 OK
+{ "token": "eyJhbGciOi...", "user": { "id": 42, "name": "Alice" } }
+```
+
+This same request → process → respond loop is the backbone of every backend interaction — whether it's logging in, adding an item to a cart, posting a comment, or fetching a news feed. Only the specifics of the logic and the data change; the shape of the interaction stays the same.
+
+### Backend vs. Frontend, side by side
+
+| **Aspect** | **Frontend** | **Backend** |
+| --- | --- | --- |
+| Runs on | User's browser/device | Server |
+| Visible to the user | Yes | No |
+| Focus | Appearance & user experience | Data, logic, and security |
+| Typical tech | HTML, CSS, JavaScript, React | Python, Java, Node.js, databases, APIs |
+
+### Common backend building blocks, by category
+
+| **Category** | **Examples** |
+| --- | --- |
+| Programming languages | Python, JavaScript (Node.js), Java, Go, PHP, Ruby, C# |
+| Frameworks | Django, Flask, Express.js, Spring Boot, Ruby on Rails, ASP.NET |
+| Databases | MySQL, PostgreSQL, MongoDB, Redis, SQLite |
+| Servers & hosting | Nginx, Apache, AWS, Azure, Google Cloud, Heroku |
+
+None of these choices change what a backend fundamentally does — they're different tools for the same underlying job: receive a request, run logic, touch data, send a response.
+
+## Why Do We Need a Backend at All?
+
+It's worth asking directly: why not just do everything in the frontend, in the user's browser?
+
+- **Data integrity** — data needs a single, trusted place to live and be validated. If every client could directly read/write a shared database with no server-side logic in between, there'd be no way to enforce rules consistently (e.g. "a username must be unique," "an order total must match its line items") or to stop malicious/malformed writes.
+- **Security** — sensitive logic and data (passwords, payment details, permissions checks) cannot live in the frontend, because anything shipped to the browser is visible and editable by the user running it. A backend is a trust boundary: the client is never trusted, and every security-sensitive decision is re-verified there.
+- **Business logic that must be authoritative** — calculating a price, applying a discount, checking whether a seat is still available before confirming a booking — these need one authoritative place to run, so two users can't simultaneously "win" the same limited resource, and so the same rule is applied identically to every client (web, mobile, or otherwise).
+- **Scalability** — a backend can be scaled independently of the frontend: add more servers, bigger databases, caching layers — all invisible to the user, and without ever touching the app users have already installed or loaded.
+- **Consistency across many different clients** — a single backend can serve a web app, an iOS app, an Android app, and third-party API consumers all at once, with one shared source of truth for data and logic, instead of duplicating that logic (and risking it drifting out of sync) in every client.
+
+**The one-sentence version:** a backend exists because clients can't be trusted, data can't safely live in the browser between visits, and business rules need one authoritative place to run — the same way a bank doesn't let customers edit their own account balance from their phone, even though they can view it there.
+
+## Key Takeaways
+
+- **What:** the backend is the server-side of an application — servers, application logic, databases, APIs, auth, and infrastructure — that the user never directly sees.
+- **How:** it works on a simple, repeating loop: **receive a request → run logic → touch the database if needed → send a response** — the same shape whether it's a login, a purchase, or a search.
+- **Why:** because trust, security, data integrity, and consistency across many different clients all require one authoritative place to enforce the rules — and that place is the backend.

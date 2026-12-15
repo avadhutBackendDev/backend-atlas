@@ -1,0 +1,198 @@
+export const metadata = {
+  title: "Controllers, Services, Repositories, Middlewares, and Request Context",
+  description: "The layers — and the connective tissue between them — that carry a request from client to database and back",
+}
+
+# Controllers, Services, Repositories, Middlewares, and Request Context
+
+The layers — and the connective tissue between them — that carry a request from client to database and back {{ className: 'lead' }}
+
+## Introduction
+
+These three topics — the **controller/service/repository pattern**, **middleware**, and **request context** — were originally planned as three separate videos. They ended up combined here because they're too tightly interwoven to explain in isolation without constantly repeating the same request-lifecycle diagram. Understanding all three together, in one continuous trace of a request through a server, is genuinely easier than learning them piecemeal.
+
+## The Request Lifecycle, Inside the Server
+
+Earlier videos covered what happens outside the server (HTTP, routing, serialization). This one picks up **inside** it — everything that happens between the moment a request arrives and the moment a response is sent back.
+
+```txt
+Client
+  |
+  v
+[Entry point]  <- OS forwards the HTTP request to the port your server listens on
+  |
+  v
+[Routing]      <- match method + path to a registered handler
+  |
+  v
+[Handler / Controller]
+  |
+  v
+[Service layer]
+  |
+  v
+[Repository layer]  <-->  [Database]
+  |
+  v
+... response flows back up through the same layers to the client
+```
+
+## The Controller → Service → Repository Pattern
+
+### Why split responsibilities into three layers at all?
+
+There's **no hard requirement** to do this — a single function could handle a request from start to finish. The three-layer split is a **design pattern**, adopted because it makes a codebase more scalable, easier to maintain, easier to extend with new features, and easier to debug. This pattern shows up consistently across ecosystems — Go, Node.js, Python, and others all converge on some version of it.
+
+### 1. The Controller / Handler Layer
+
+Every handler receives (typically as function parameters, provided automatically by the language/framework runtime — you don't construct these yourself) two objects: a **request** object and a **response** object.
+
+**Responsibility 1 — extract data from the request.** What exactly gets extracted depends on the HTTP method:
+
+- `GET` → query parameters
+- `POST` / `PUT` / `PATCH` / `DELETE` → request body (and often path parameters too)
+
+**Responsibility 2 — deserialize ("bind") into the language's native format.** The client sends JSON (the common wire format covered in the serialization video), but a program can't operate on raw JSON text — it needs to become a native data structure: a `struct` in Go, a class/dictionary in Python, a `struct` in Rust, and so on. This step is often called **binding**.
+
+- In **statically-typed/compiled languages** (Go, Rust, etc.), this step is explicit and happens right in (or just before) the handler.
+- In **Node.js**, this is frequently handled upstream, by a middleware (e.g. Express's `express.json()` / the classic `body-parser`) — by the time the handler runs, `req.body` is already a plain JavaScript object. JavaScript's native support for JSON (JSON is, after all, "JavaScript Object Notation") makes this especially seamless there.
+- **If deserialization fails** — malformed JSON, wrong shape entirely — the correct response is an immediate **400 Bad Request**, and the request terminates right there. Nothing downstream should ever have to deal with un-parseable input.
+
+**Responsibility 3 — validation and transformation.** (Covered in depth in the previous video — this is where that pipeline actually plugs in.) Once data is in native format:
+
+- **Validate** everything coming from an external client — path parameters, query parameters, body fields — as strictly and specifically as the API's requirements allow.
+- **Transform** afterward for convenience — a common example: query parameters should, as a design rule of thumb, be **optional** wherever possible. If a `GET /books?sort=name|date` endpoint receives no `sort` value at all, validation should pass (since it's optional), and the transformation step is where a **sensible default** gets applied (e.g. defaulting to `sort=date`) — so the service layer downstream never has to branch on "was this provided or not," only on the final, always-present value.
+
+**Responsibility 4 — call the service layer**, passing the now-clean, validated, transformed data — plus any context the service might need (e.g. the authenticated user's ID, their role/permissions).
+
+**Responsibility 5 — send the response.** Once the service layer returns (or throws), the controller decides the appropriate **status code**: `200`/`201`/`204` on success, `400` for a client-side failure, `500` for a server-side failure — and shapes the final response body.
+
+**The organizing principle:** the controller layer owns **everything HTTP-specific** — status codes, request/response shapes, validation. Nothing below it (service, repository) should need to know or care that HTTP is even involved.
+
+### 2. The Service Layer
+
+The service layer holds the **actual business logic** — and, by design, should have **no awareness of HTTP at all**. A well-written service method should be impossible to identify as "belonging to an API" just by reading it: no status codes, no request/response objects, no validation concerns. It just takes data in, does work, and returns data (or throws an error) — nothing else.
+
+What a service method might do:
+
+- Call one or more **repository methods** to read/write data.
+- Make external API calls.
+- Send emails or push notifications.
+- Trigger a webhook.
+- **Orchestrate** — combine results from multiple repository calls, reshape them, and hand back one coherent result to the controller.
+
+A service method that only sends an email, say, might do nothing more than: take an email address → call the email-sending logic → return `{ success: true }`. Not every service method touches the database.
+
+### 3. The Repository Layer
+
+The repository layer's **sole job**: take data, construct a database query, execute it, and return the result. Nothing else.
+
+**Single Responsibility Principle, applied strictly here:** a repository method should do **one thing** and return **one kind of result**. If you need both "get all books" and "get one book by ID," those should be two separate methods (`GetAllBooks()`, `GetBookByID(id)`) — **not** one method with an optional parameter that branches internally to decide which shape of data to return. Keeping repository methods single-purpose makes them predictable, easy to test, and easy to reuse from multiple service methods.
+
+### The Full Flow, End to End
+
+```txt
+1. Client:      GET /books?sort=name
+2. Routing:     matches -> BooksController.getAll
+3. Controller:  extract query params -> { sort: "name" }
+4. Controller:  validate ("sort" is optional, "name"/"date" only) -> passes
+5. Controller:  transform (no default needed here, "name" was provided)
+6. Controller:  calls BooksService.getAll({ sort: "name" })
+7. Service:     calls BooksRepository.findAll({ sortBy: "name" })
+8. Repository:  builds & runs the SQL/DB query, returns rows
+9. Service:     (optionally reshapes/merges data), returns to controller
+10. Controller: picks status 200, sends { data: [...books] } to client
+```
+
+Every request follows this same shape — a login, a purchase, a search — only the specific logic and data differ.
+
+## Middleware
+
+### Where middleware fits
+
+Zooming back out to the full request lifecycle, **middleware functions** can sit at any boundary between the entry point, routing, the handler/service/repository chain, and the final response:
+
+```txt
+Client -> [mw] -> [mw] -> Routing -> [mw] -> Handler/Service/Repository -> [mw] -> Client
+```
+
+They're called "middleware" precisely because they execute **in the middle** of the overall request lifecycle — before routing, between routing and the handler, or even after the handler has produced a response but before it's actually sent.
+
+### What a middleware receives
+
+Like a handler, a middleware function receives a **request** object and a **response** object — but it gets one more thing a plain handler doesn't: a function conventionally called **`next`**.
+
+- **`next()`** passes execution forward to whatever comes next in the chain — another middleware, the routing step, or the final handler. It's the mechanism that lets one middleware "hand off" control instead of terminating the request itself.
+- Because a middleware also has the **response** object, it can choose **not** to call `next()` at all — and instead respond directly to the client itself, short-circuiting the rest of the pipeline entirely (a failed auth check or a rate-limit violation, for instance, never needs to reach the actual handler).
+- **All middleware is optional.** A request can, in principle, go straight from the entry point to routing to the handler with zero middleware in between — they're inserted only where cross-cutting logic is actually needed.
+
+### Why use middleware instead of just calling a shared function?
+
+The obvious alternative — write a shared function, call it inside every handler — still leaves **duplication at every call site**: every handler has to remember to call it, in the right place, with the right arguments. A backend serving thousands or millions of requests a day, across potentially hundreds of endpoints, needs certain behaviors (auth checks, logging, security headers, rate limiting) applied **uniformly and automatically** — without depending on every handler author remembering to wire it in by hand. Middleware removes that dependency entirely: it runs once, centrally, for every request that passes through it.
+
+### Order matters — and it's easy to get subtly wrong
+
+Execution flows through middleware **in one direction**, in registration order. A middleware can only see what happens before it in the chain — never after.
+
+**Concrete failure mode:** if a global error-handling middleware were registered early in the chain, it would never see an error thrown later inside the actual handler — by the time that error occurs, execution has already moved past the error handler's position in the pipeline. **This is exactly why error-handling middleware must be registered last** — only from that position can it observe errors thrown anywhere earlier in the request's journey (any other middleware, the handler, or the service layer, if the error propagates back up).
+
+A typical, sensible ordering:
+
+```txt
+CORS -> Security headers -> Logging -> Authentication -> Rate limiting
+     -> [Routing -> Handler/Service/Repository]
+     -> Global error handling (last)
+```
+
+### Common categories of middleware
+
+| **Middleware** | **What it does** | **Typical outcome** |
+| --- | --- | --- |
+| **CORS** | Reads the `Origin` header; compares it against an allow-list; if allowed, adds `Access-Control-Allow-Origin` (and related) headers | Passes control via `next()` either way — but the browser blocks the response client-side if the headers weren't added (see the HTTP/CORS video for the full flow) |
+| **Security headers** | Sets headers like `Content-Security-Policy`, `X-Frame-Options`, etc. on every outgoing response | Always calls `next()` |
+| **Authentication** | Extracts a token (JWT, session ID) from the request, verifies it | On failure: responds `401 Unauthorized` immediately, no `next()`. On success: attaches identity info (user ID, role) to the **request context** (see below), then calls `next()` |
+| **Rate limiting** | Tracks request counts per client (commonly by IP) over a time window against a configured threshold | On exceeding the limit: responds `429 Too Many Requests`, no `next()`. Otherwise calls `next()` |
+| **Logging / monitoring** | Records method, path, query params, timing, etc. for every request | Always calls `next()`; purely observational |
+| **Global error handling** | Catches any error thrown anywhere earlier in the pipeline (handler, service, other middleware); classifies it as a client (4xx) or server (5xx) error; returns a structured error body (message + error code/id + status) | The terminal step — must be registered **last** |
+| **Compression** | Compresses large response bodies (e.g. gzip) before sending | Reduces bandwidth; the client/browser transparently decompresses |
+| **Body parsing** (Node.js) | Deserializes the raw request body into a JS object upstream of the handler | Lets handlers assume `req.body` is already usable |
+
+## Request Context
+
+### What it is
+
+A **request context** is a storage scope — typically key-value based — tied to **one specific request**, and accessible from every middleware and handler that participates in processing it. A server handling thousands of concurrent requests maintains a **separate, isolated context per request** — no cross-contamination between one client's request and another's, even though they're being processed at the same time.
+
+### The problem it solves
+
+By the time a request reaches the actual handler, several middlewares may already have discovered useful information about it — most commonly, the **authentication middleware** verifying a token and extracting the authenticated user's ID and role. That data needs to reach the handler (and possibly the service layer) without requiring every function signature along the way to explicitly accept and forward it.
+
+**Without a context**, you'd have to thread that data manually through every function call: the authentication middleware would need to pass `userId` and `role` directly to the next middleware, which passes it to the next, which passes it to the handler, which passes it to the service — tightly coupling every layer to know about authentication details, even layers that don't actually care about them.
+
+**With a context**, the authentication middleware just writes `{ userId, role }` into the context and calls `next()`. Any downstream layer that needs that data reads it from the context directly; layers that don't need it stay completely decoupled from the fact that authentication data exists at all.
+
+```txt
+[Auth middleware]
+  - verify token
+  - success -> context.set("userId", 42); context.set("role", "admin")
+  - next()
+        |
+        v
+[Later middleware / Handler]
+  - context.get("userId")  // reads what auth middleware stored,
+                            //  with no direct coupling to the auth logic
+```
+
+**How this is implemented varies by language/runtime**, even though the concept stays the same everywhere: Node.js commonly uses `AsyncLocalStorage` (part of the `async_hooks` module) to carry per-request state across asynchronous boundaries without explicit parameter passing; Go uses the standard library's `context.Context`, threaded explicitly as a function parameter by convention; Python uses `contextvars` for the same purpose. The mechanics differ, but the goal is identical — request-scoped, cross-cutting state.
+
+## Key Takeaways
+
+- A request moves through a server in a consistent shape: **entry point → routing → controller → service → repository → database**, and back.
+- **Controllers/handlers** own everything HTTP-specific: extracting and deserializing request data, validation/transformation, calling the service layer, and choosing the final status code and response shape.
+- **Services** hold pure business logic — no HTTP awareness at all — and orchestrate one or more repository calls, external API calls, emails, or notifications.
+- **Repositories** do exactly one thing each: take data, run a database operation, return one consistent shape of result — no overloaded, multi-purpose methods.
+- **Middleware** are functions that sit at boundaries in the request lifecycle, receiving `(request, response, next)`. They exist to eliminate duplicated cross-cutting logic (CORS, security headers, auth, rate limiting, logging, compression, global error handling) that would otherwise need to be repeated in every single handler.
+- **Middleware order is not cosmetic** — a middleware can only observe what happened before it in the chain, which is exactly why global error handling must be registered **last**.
+- **Request context** is a per-request, isolated storage scope that lets data discovered in one middleware (like an authenticated user's ID and role) reach later middleware/handlers without tightly coupling every layer together through explicit parameter-passing.
+
+**Note on scope:** the available transcript for this video is cut off partway through the request-context example (mid-explanation of the authentication middleware storing user ID and role). The concept as covered above is complete and consistent with everything up to that point; if more of the transcript becomes available, this note can be extended with whatever additional detail or examples the video covers next.

@@ -1,0 +1,529 @@
+export const metadata = {
+  title: "Mastering Databases with Postgres",
+  description: "How relational databases actually work, and how to design, query, and optimize one for a real backend",
+}
+
+# Mastering Databases with Postgres
+
+How relational databases actually work, and how to design, query, and optimize one for a real backend {{ className: 'lead' }}
+
+## Introduction
+
+Interacting with databases is one of the most frequent things a backend engineer does — arguably more frequent than any other single responsibility. This note builds a working mental model of why databases exist, what a DBMS actually does, then walks through designing, populating, querying, and optimizing a real PostgreSQL schema for a project-management platform (the same domain used in the API-design video in this series).
+
+## What Is a Database?
+
+**Persistence** is the core problem a database solves: storing data so it survives after the program that created it stops running, and so it's still there — in the same state — the next time you (or anyone else) come back to it, regardless of how much time has passed or where the request comes from.
+
+Think of a to-do app: you add items, check some off, close the app. If there were no persistence, you'd lose everything on every restart. Persistence is what guarantees the state survives.
+
+In the broadest sense, **any structured storage counts as a database** — a phone's contact list, a browser's `localStorage`/`sessionStorage`/cookies, even a plain text file of notes. The common pattern across all of them: some system that lets you **Create, Read, Update, and Delete (CRUD)** data, and keeps it around.
+
+That broad definition isn't what backend engineers usually mean by "database," though.
+
+## Databases in Backend Context: Why Disk-Based Storage
+
+In backend/server contexts, "database" specifically means a **disk-based database** — one backed by a hard disk (HDD or SSD), not RAM.
+
+| **Storage** | **Speed** | **Capacity** | **Cost** |
+| --- | --- | --- | --- |
+| RAM (primary memory) | Very fast | Limited (typically 8–128 GB on consumer hardware) | Expensive per GB |
+| Disk (secondary memory — HDD/SSD) | Slower | Large (512 GB – multiple TB is common) | Cheap per GB |
+
+Databases prioritize **capacity over raw speed**, which is why traditional relational and non-relational databases (Postgres, MySQL, MongoDB, etc.) persist to disk. This is also why **caching layers like Redis store data in RAM** instead — caches trade capacity for speed, since they only need to hold a hot subset of data, not the full dataset.
+
+Rule of thumb: disk-based systems (Postgres, MongoDB) are your system of record; RAM-based systems (Redis, in-memory caches) are your speed layer sitting in front of it.
+
+## Database Management Systems (DBMS)
+
+A **DBMS** is the software responsible for efficiently storing data and providing CRUD operations against it — at a scale of hundreds of gigabytes, with strict correctness guarantees. PostgreSQL, MySQL, MongoDB, and SQL Server are all DBMS software.
+
+### Responsibilities of a DBMS
+
+1. **Data organization** — laying data out on disk so reads, writes, and updates stay efficient even as the dataset grows.
+1. **Access** — exposing reliable Create/Read/Update/Delete operations to clients.
+1. **Integrity** — guaranteeing data is correct and valid. Example: if a `payment_amount` column is declared numeric, the DBMS must reject an attempt to insert the string `"something"` into it — enforcing this is the database's job, not just the application's.
+1. **Security** — controlling who (which user/role) can access or modify which data.
+
+### Why Not Just Use Text Files?
+
+Before DBMS software existed, people stored data in plain text files. This breaks down for concrete, technical reasons:
+
+- **Parsing overhead.** Every lookup means reading the whole file, splitting lines, and comparing fields in application code — slow, and the exact cost depends on the language (Rust-level languages handle this reasonably; JavaScript/Python/Ruby pay a much bigger relative penalty). It's also **error-prone**: a parsing bug can silently corrupt or misreport data.
+- **No structure.** Text files can't enforce that a field is always a number, always present, or always shaped a certain way — there's no schema to lean on, so consistency has to be hand-rolled and is easy to break.
+- **No concurrency control.** If two processes read the same value at the same time and each writes back a different modification, whichever write lands last silently wins — the other update is lost with no warning. This is a **race condition**: e.g. two people read `amount = 40` simultaneously, one computes `40 + 20 = 60` and saves, the other computes `40 - 20 = 20` and saves — the final value (60 or 20) depends purely on timing, not on either update actually being "correct." A real DBMS solves this with transactions and locking; a text file has no such mechanism.
+
+These three failure modes — slow/unsafe access, no enforced structure, and no concurrency safety — are exactly what a DBMS is built to solve.
+
+## Relational vs Non-Relational Databases
+
+|  | **Relational (SQL)** | **Non-Relational (NoSQL)** |
+| --- | --- | --- |
+| Structure | Tables with rows and columns; **schema defined up front** | Collections of documents; schema is flexible per-document |
+| Terminology | Table → row | Collection → document |
+| Relationships | Modeled explicitly via **foreign keys** | Typically denormalized/embedded, or modeled at the app layer |
+| Query language | SQL (Structured Query Language) | Varies by product (e.g. MongoDB Query Language) |
+| Strength | Strong data integrity, complex relational queries | Flexibility — no schema decisions needed up front, fast to prototype |
+| Weakness | Schema must be designed and migrated deliberately | Integrity has to be enforced in application code, which is easier to get wrong as code changes |
+| Examples | PostgreSQL, MySQL, SQL Server, SQLite | MongoDB, DynamoDB, Cassandra |
+
+Because relational schemas are fixed up front, every row in a table has an identical shape, and the database itself guarantees that shape stays correct over time. Non-relational databases skip that constraint, which is exactly what makes them fast to iterate with — and exactly what makes correctness the application's problem instead of the database's.
+
+**When each fits well:**
+
+- **Relational** — a CRM needs accurate, consistent contact and sales-opportunity data with well-defined relationships between customers, deals, and accounts. Complex joins and guaranteed integrity matter more than schema flexibility.
+- **Non-relational** — a CMS (content management system) stores articles that might contain images, embedded code blocks, video embeds, arbitrary rich content — the shape of "an article" genuinely varies per document, and you don't want to redesign your schema every time a new content type appears.
+
+Modern relational databases blur this line significantly — see PostgreSQL's `JSON`/`JSONB` support below, which covers most of the "I need flexible data" use cases without giving up relational guarantees elsewhere in the schema.
+
+## Why Choose PostgreSQL?
+
+Given several roughly-equivalent relational options (MySQL, Postgres, SQL Server, SQLite), Postgres is generally the strongest default choice for new backend projects:
+
+1. **Open source and free** — no licensing cost, source is fully inspectable, self-hostable.
+1. **SQL-standard compliant** — SQL written against Postgres tends to port to other SQL databases with minimal changes, keeping future migration options open.
+1. **Extensible** — an enormous feature surface (the official docs run well over a thousand pages) plus a real extension ecosystem (e.g. PostGIS for geospatial data, `pgvector` for embeddings).
+1. **Reliable and scalable** — proven at production scale across companies of every size.
+1. **Strong native JSON support** — `JSON`/`JSONB` columns with real indexing and query capability remove most of the reasons someone would otherwise reach for MongoDB "just for the flexible fields." You can keep a single relational database and still hold semi-structured data where you genuinely need it.
+
+This is a relative recommendation, not an absolute one: MySQL still wins specific micro-benchmarks in some workloads, but until you're at a scale where you're optimizing a specific, measured bottleneck, Postgres's feature set and JSON support make it the sensible default for the overwhelming majority of projects.
+
+This note assumes basic familiarity with SQL syntax and Postgres fundamentals (`CREATE TABLE`, `SELECT`, `WHERE`, `ORDER BY`, `GROUP BY`, etc.) — there are plenty of free dedicated resources for that groundwork; this note focuses on the concepts most relevant to building real backend systems.
+
+## PostgreSQL Data Types
+
+| **Category** | **Type(s)** | **Notes** |
+| --- | --- | --- |
+| Auto-increment integer | `SERIAL`, `BIGSERIAL` | Integer that auto-increments on each insert (starts at 1, skips a value if an insert is rolled back). Good for internal/sequential IDs; `BIGSERIAL` is the safer default in production for higher capacity. |
+| Integer | `SMALLINT`, `INTEGER`, `BIGINT` | Capacity increases in that order — pick based on the range of values you actually expect. |
+| Exact decimal | `DECIMAL(p, s)` / `NUMERIC(p, s)` | Functionally identical. `p` = total significant digits, `s` = digits after the decimal point — e.g. `DECIMAL(10,2)` allows up to 10 digits total with exactly 2 after the point (`12345678.90`). **Exact** representation — no rounding error. |
+| Floating point | `REAL`, `DOUBLE PRECISION` | Approximate binary representation — fast, but can have small precision discrepancies across systems. |
+| Fixed-length text | `CHAR(n)` | Always stores exactly `n` characters, **padding with trailing spaces** if the value is shorter. Rarely the right choice — only use it for values that are genuinely always the same length (e.g. 2-letter day codes). |
+| Variable text | `VARCHAR(n)` | Stores up to `n` characters, no padding — length adjusts to the actual value. |
+| Unbounded text | `TEXT` | Variable length with no declared cap (Postgres's internal limit is roughly 1 GB). |
+| Boolean | `BOOLEAN` | `true` / `false`. |
+| Date/Time | `DATE`, `TIME`, `TIMESTAMP`, `TIMESTAMPTZ` | `TIMESTAMPTZ` (timestamp with time zone) additionally stores/normalizes time zone info — prefer it over plain `TIMESTAMP` for almost all backend systems, since servers and clients rarely share a time zone. |
+| Interval | `INTERVAL` | A span of time, e.g. `'10 days'`, `'1 week'`. |
+| Identifier | `UUID` | 128-bit universally unique identifier — popular for primary keys since IDs are URL-friendly, can be generated client-side without a round trip to the DB, and don't leak sequential/business info (unlike a `SERIAL` id, which reveals row counts). |
+| Semi-structured | `JSON`, `JSONB` | `JSON` is stored as plain text exactly as inserted. `JSONB` ("JSON binary") is parsed and stored in Postgres's own internal binary format — not SQL-standard, but **generally the better default**: faster to query, supports indexing (e.g. `GIN` indexes) for real query performance on nested fields. |
+| Array | `<type>[]` | An array of any other Postgres type (e.g. `INTEGER[]`, `TEXT[]`, `JSONB[]`). |
+| Other | `INET`/`CIDR` (network addresses), `MACADDR`, `POINT`/geometric types, `XML` | Niche, domain-specific — check the docs if a use case actually needs them. |
+
+**Choosing a decimal type — accuracy vs. speed:**
+
+- Use **`DECIMAL`/`NUMERIC`** whenever accuracy is critical — money, prices, anything that flows into further calculations where a rounding drift would be a real bug.
+- Use **`REAL`/`DOUBLE PRECISION`** when small representation differences don't matter and raw performance does — e.g. physical measurements, scientific/sensor data. Floating point is faster to store and compute precisely because it tolerates imprecision.
+
+**Choosing a text type — `TEXT` over `VARCHAR(255)`:** Postgres's own documentation recommends defaulting to `TEXT` and enforcing any length limit in application code, rather than picking an arbitrary `VARCHAR(n)`. `VARCHAR(255)` is a **MySQL-era convention** that has no special meaning in Postgres — there's no performance difference between `TEXT` and `VARCHAR` in Postgres, and picking a number like `255` "because that's what everyone does" just adds a mystery constant future readers will assume has meaning it doesn't. It also locks you into a schema migration later if the real limit needs to grow. Only reach for `CHAR(n)` when every value truly is a fixed length.
+
+```sql
+CREATE TABLE data_types_demo (
+    id            SERIAL PRIMARY KEY,
+    small_num     SMALLINT,
+    big_num       BIGINT,
+    price         DECIMAL(10, 2),
+    ratio         DOUBLE PRECISION,
+    code          CHAR(2),
+    name          VARCHAR(255),
+    bio           TEXT,
+    is_active     BOOLEAN,
+    joined_on     DATE,
+    joined_at     TIME,
+    created_at    TIMESTAMP,
+    created_tz    TIMESTAMPTZ,
+    session_len   INTERVAL,
+    external_id   UUID,
+    metadata      JSONB,
+    tags          TEXT[]
+);
+```
+
+## Inserting Data
+
+Standard SQL `INSERT` — list the target columns explicitly, then supply values in the same order:
+
+```sql
+INSERT INTO data_types_demo
+    (small_num, big_num, price, ratio, code, name, bio, is_active,
+     joined_on, joined_at, created_at, created_tz, session_len,
+     external_id, metadata, tags)
+VALUES
+    (10, 9999999999, 199.99, 3.14159, 'MO', 'Jane Doe', 'A short bio',
+     true, '2026-01-01', '10:30:00', '2026-01-01 10:30:00',
+     '2026-01-01 10:30:00+00', '10 days',
+     'f47ac10b-58cc-4372-a567-0e02b2c3d479',
+     '{"theme": "dark"}', ARRAY['admin', 'beta']);
+```
+
+## Database Migrations
+
+Directly opening a GUI tool and running ad-hoc queries against a production database has no audit trail — no record of what changed, when, or who applied it, and no way to reason about the database's state across environments (dev, staging, prod) or across time. **Migrations** solve this: every schema change is captured as a numbered/timestamped SQL file, applied in order by a migration tool.
+
+```txt
+db/
+└── migrations/
+    ├── 000001_create_users_table.sql
+    ├── 000002_create_projects_table.sql
+    └── 000003_add_task_status_enum.sql
+```
+
+Common migration tools: **`golang-migrate`**, **`db-mate`**, Prisma Migrate, Flyway, Liquibase, Alembic (Python), Knex/Sequelize migrations (Node). They all follow the same idea: track which migrations have already run (typically in a table the tool creates itself, e.g. `schema_migrations`, storing the current applied `version`), then apply only the ones that haven't run yet, in order.
+
+### Up and Down Migrations
+
+Each migration file is split into two directions:
+
+- **Up** — the forward change: `CREATE TABLE`, `CREATE TYPE`, `CREATE INDEX`, `ALTER TABLE ... ADD COLUMN`, etc.
+- **Down** — the exact inverse, used to **roll back** that change if something goes wrong after deploying it (`DROP TABLE`, `DROP TYPE`, `DROP INDEX`, `ALTER TABLE ... DROP COLUMN`).
+
+```txt
+-- +migrate Up
+CREATE TABLE projects (
+    id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    name TEXT NOT NULL,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+ 
+-- +migrate Down
+DROP TABLE projects;
+```
+
+Some newer tools/teams skip down migrations deliberately (treating "roll forward with a fix" as the only recovery path), but the classic and still-common convention is to always write both, so a bad deploy can be reverted to an identical prior state rather than patched under pressure.
+
+## Modeling a Project Management Platform
+
+Continuing the same worked example as the API-design video (an organization/project/task-style SaaS), the core relational schema:
+
+| **Table** | **Purpose** |
+| --- | --- |
+| `users` | Account/login identity |
+| `user_profiles` | Extended, optional profile info per user |
+| `projects` | A project, owned by one user |
+| `project_members` | Which users belong to which projects (and their role) |
+| `tasks` | Work items belonging to a project, optionally assigned to a user |
+
+```sql
+CREATE TABLE users (
+    id             UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    email          TEXT NOT NULL UNIQUE,
+    full_name      TEXT NOT NULL,
+    password_hash  TEXT NOT NULL,
+    created_at     TIMESTAMPTZ NOT NULL DEFAULT now(),
+    updated_at     TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+ 
+CREATE TABLE user_profiles (
+    user_id     UUID PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
+    avatar_url  TEXT,
+    bio         TEXT,
+    phone       VARCHAR(20),
+    created_at  TIMESTAMPTZ NOT NULL DEFAULT now(),
+    updated_at  TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+ 
+CREATE TABLE projects (
+    id          UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    name        TEXT NOT NULL,
+    description TEXT,
+    owner_id    UUID NOT NULL REFERENCES users(id),
+    created_at  TIMESTAMPTZ NOT NULL DEFAULT now(),
+    updated_at  TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+ 
+CREATE TABLE project_members (
+    project_id  UUID NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+    user_id     UUID NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    role        VARCHAR(20) NOT NULL DEFAULT 'member',
+    joined_at   TIMESTAMPTZ NOT NULL DEFAULT now(),
+    PRIMARY KEY (project_id, user_id)
+);
+ 
+CREATE TYPE task_status AS ENUM ('pending', 'in_progress', 'completed', 'cancelled');
+ 
+CREATE TABLE tasks (
+    id           UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    project_id   UUID NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+    assigned_to  UUID REFERENCES users(id),
+    title        TEXT NOT NULL,
+    description  TEXT,
+    status       task_status NOT NULL DEFAULT 'pending',
+    created_at   TIMESTAMPTZ NOT NULL DEFAULT now(),
+    updated_at   TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+```
+
+Why `task_status` is a Postgres `ENUM` rather than a plain `TEXT` column: an `ENUM` restricts the column to exactly the listed values at the database level — inserting `'archived'` fails outright, instead of silently succeeding and only being caught (or missed) in application code.
+
+## Table Relationships
+
+Relational databases model how records connect using **foreign keys** — a column in one table that references the primary key of another. There are three shapes:
+
+### One-to-One
+
+Each row in table A relates to **at most one** row in table B, and vice versa. Modeled here by `users` ↔ `user_profiles`: `user_profiles.user_id` is both the primary key of `user_profiles` **and** a foreign key to `users.id`. Making it the primary key (not just a plain foreign key column) is what enforces "at most one profile per user" — a plain FK column would allow duplicate rows for the same user.
+
+### One-to-Many
+
+Each row in table A can relate to **many** rows in table B, but each row in B relates to only one row in A. Modeled by `projects` → `tasks`: one project has many tasks, but `tasks.project_id` points to exactly one project. Same shape for `users` → `projects` via `owner_id` (one user can own many projects).
+
+### Many-to-Many
+
+Rows in table A can relate to many rows in table B, and rows in B can relate to many rows in A. This can't be expressed with a single foreign key column on either side — it requires a **junction table** (also called a join/associative table) holding one row per pairing. `project_members` is exactly this: a user can belong to many projects, a project can have many users, and `project_members` records each `(project_id, user_id)` pair — plus any relationship-specific data (here, `role` and `joined_at`).
+
+A composite primary key on `(project_id, user_id)` in the junction table also enforces that the same user can't be added to the same project twice.
+
+## Referential Integrity
+
+**Referential integrity** means a foreign key value is always guaranteed to point at a row that actually exists (or intentionally, explicitly, to nothing). Postgres enforces this automatically once a `REFERENCES` constraint is declared: you cannot insert a `tasks` row with a `project_id` that doesn't exist in `projects`, and by default you cannot delete a `projects` row while `tasks` still reference it — Postgres blocks the delete rather than leaving orphaned rows behind.
+
+The `ON DELETE` clause controls what happens to dependent rows when the referenced row is deleted:
+
+| **Clause** | **Behavior** |
+| --- | --- |
+| `ON DELETE RESTRICT` (default) | Blocks the delete if any dependent rows exist. |
+| `ON DELETE CASCADE` | Deletes dependent rows automatically along with the parent. Used above for `user_profiles`, `project_members`, and `tasks.project_id` — deleting a user should also remove their profile and memberships; deleting a project should remove its tasks. |
+| `ON DELETE SET NULL` | Sets the foreign key column to `NULL` instead of deleting the row. Used above for `tasks.assigned_to` isn't explicitly set, but this is the right choice there in practice — deleting a user shouldn't delete their tasks, it should just unassign them. |
+| `ON DELETE NO ACTION` | Similar to `RESTRICT`, checked at the end of the statement/transaction rather than immediately (matters mainly with deferred constraints). |
+
+Without referential integrity (e.g. in a plain text file, or a non-relational store with no enforced relationships), nothing stops a `tasks` row from pointing at a `project_id` that was deleted long ago — an **orphaned row** — which then has to be defensively handled (or silently breaks) in every piece of application code that reads it.
+
+## Check Constraints
+
+A **`CHECK` constraint** enforces an arbitrary boolean condition on a column (or combination of columns) at insert/update time — a more flexible tool than a type or an `ENUM` for validation rules that are specific to your data.
+
+```sql
+ALTER TABLE tasks
+    ADD CONSTRAINT title_not_blank CHECK (length(trim(title)) > 0);
+ 
+ALTER TABLE user_profiles
+    ADD CONSTRAINT phone_format CHECK (phone ~ '^\+?[0-9]{7,15}$');
+ 
+-- Can also be declared inline, at table-creation time:
+CREATE TABLE order_items (
+    id       UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    quantity INTEGER NOT NULL CHECK (quantity > 0),
+    price    DECIMAL(10, 2) NOT NULL CHECK (price >= 0)
+);
+```
+
+If an insert or update violates a `CHECK` constraint, Postgres rejects the statement with an error — the same principle as referential integrity, but for arbitrary business rules rather than relationships between tables. This pushes basic validation down to the database level, so it holds even if a buggy code path or a manual `psql` session tries to bypass application-level validation.
+
+`CHECK` vs. `ENUM`: use `ENUM` when the valid set of values is small, fixed, and rarely changes (like `task_status`); use `CHECK` for numeric ranges, string patterns, or cross-column rules an `ENUM` can't express.
+
+## Seeding Data
+
+**Seeding** means inserting realistic test/sample data into a development database so there's something to build and test against, before any real user has signed up. Best practice: write seed data as its own migration file (e.g. via `dbmate new seed_data`), separate from schema-creation migrations, and run it only in development/test environments — never in production.
+
+A seed migration is just normal `INSERT` statements, often using a **CTE (Common Table Expression)** to chain inserts across related tables in one statement — e.g. insert users, capture their generated `id`s, and use those `id`s to insert matching `user_profiles` rows in the same query:
+
+```sql
+WITH inserted_users AS (
+    INSERT INTO users (email, full_name, password_hash)
+    VALUES
+        ('jane@example.com', 'Jane Doe', 'hashed_pw_1'),
+        ('john@example.com', 'John Smith', 'hashed_pw_2')
+    RETURNING id, email
+)
+INSERT INTO user_profiles (user_id, avatar_url, bio, phone)
+SELECT
+    id,
+    'https://example.com/avatar.png',
+    CASE
+        WHEN email = 'jane@example.com' THEN 'Product designer.'
+        WHEN email = 'john@example.com' THEN 'Backend engineer.'
+    END,
+    '+1234567890'
+FROM inserted_users;
+```
+
+Running `dbmate up` (or the equivalent for whatever tool is in use) applies all pending migrations, including the seed file, leaving the database populated for local development and manual API testing.
+
+## API Querying and Joins
+
+With schema and seed data in place, the next step is writing the actual queries each API endpoint needs.
+
+### `GET /v1/users` — list all users, with embedded profile
+
+The API shouldn't force the frontend to make a second call just to get profile data — embed it in one query using a **`LEFT JOIN`** plus `jsonb_build_object`/row-to-JSON conversion:
+
+```sql
+SELECT
+    u.*,
+    to_jsonb(up.*) AS profile
+FROM users u
+LEFT JOIN user_profiles up ON u.id = up.user_id
+ORDER BY u.created_at DESC;
+```
+
+- **Why `LEFT JOIN`, not `INNER JOIN`**: a user might not have a `user_profiles` row yet (they've never edited their profile). `INNER JOIN` would silently drop that user from the results, since it only returns rows where both sides match. `LEFT JOIN` keeps every `users` row regardless, with `profile` coming back as `null` when there's no match.
+- **`to_jsonb(up.*)`** converts the entire matched `user_profiles` row into a single JSON value and aliases it as `profile`, so the API response has each user's profile nested under one key instead of the fields being flattened alongside the user's own columns.
+- **Always specify an explicit sort order on list endpoints.** Relational databases don't guarantee any particular row order unless you ask for one — `ORDER BY created_at DESC` is the typical default so the most recently created records show first.
+
+### `GET /v1/users/:id` — fetch a single user
+
+Same query, filtered to one row via a `WHERE` clause on the primary key:
+
+```sql
+SELECT
+    u.*,
+    to_jsonb(up.*) AS profile
+FROM users u
+LEFT JOIN user_profiles up ON u.id = up.user_id
+WHERE u.id = $1;
+```
+
+## Parameterized Queries
+
+The `$1` above is a **parameterized query placeholder** — a slot the database fills in after parsing the query, treating whatever value is supplied purely as a literal string/value, never as executable SQL. This is the standard defense against **SQL injection**: if user input were concatenated directly into the query string instead —
+
+```txt
+-- DANGEROUS — never do this:
+"SELECT * FROM users WHERE id = '" + userInput + "'"
+```
+
+— a malicious `userInput` like `x'; DELETE FROM users; --` would be interpreted as part of the SQL statement itself, not as data. With a parameterized query, the same input is safely treated as a literal string value being compared against `id`, with no ability to alter the query's structure.
+
+Every mainstream database driver/ORM (`pg`/`node-postgres`, `psycopg2`, `database/sql` in Go, ActiveRecord, Prisma, etc.) supports parameterized queries natively — the placeholder syntax varies (`$1` in Postgres-style drivers, `?` in many others, named parameters like `:user_id` in some ORMs), but the safety guarantee is the same. **There is essentially never a legitimate reason to string-concatenate user input directly into SQL.**
+
+## Dynamic Filters, Sorting, and Pagination
+
+List endpoints (`GET /v1/users`, `GET /v1/tasks`, etc.) typically need to support all three, driven by query parameters:
+
+```txt
+GET /v1/users?letter=j&sortBy=email&sortOrder=asc&page=2&limit=10
+```
+
+Backend logic conditionally builds up the query based on which parameters were actually supplied, applying sensible defaults for the rest — e.g. `page=1`, `limit=10`/`20`, `sortBy=created_at`, `sortOrder=desc` if the client sends nothing.
+
+**Filtering** — case-insensitive partial match via `ILIKE` (Postgres's case-insensitive `LIKE`):
+
+```txt
+WHERE u.full_name ILIKE $1  -- pass 'j%' to match names starting with "j"/"J"
+```
+
+`'j%'` matches anything starting with `j`/`J`; `'%j%'` would match `j` anywhere in the string. The `%` is a wildcard meaning "any sequence of characters."
+
+**Sorting** — the field to sort by should come from an **allow-list** the backend controls (e.g. only `email`, `full_name`, or `created_at` are ever accepted), never passed straight through as a raw column name — otherwise a client could sort by (or probe the existence of) arbitrary internal columns:
+
+```txt
+ORDER BY u.email DESC   -- constructed dynamically, but only from allowed column names
+```
+
+**Pagination** — `LIMIT`/`OFFSET`, where the API's 1-indexed `page` number is converted to a 0-indexed database `offset`:
+
+```txt
+LIMIT $1 OFFSET $2   -- e.g. page 2, limit 10 -> LIMIT 10 OFFSET 10
+offset = (page - 1) * limit
+```
+
+`LIMIT`/`OFFSET` pagination is simple but has a well-known weakness at scale: `OFFSET 100000` still has to scan and discard the first 100,000 matching rows before returning results. For very large, frequently-paginated tables, **keyset/cursor-based pagination** (`WHERE created_at < $last_seen_value ORDER BY created_at DESC LIMIT $n`) avoids that cost — worth knowing as the natural next step once `OFFSET` pagination becomes a measured bottleneck, though `LIMIT`/`OFFSET` is a perfectly reasonable starting point.
+
+### `POST /v1/users` — create
+
+```sql
+INSERT INTO users (email, full_name, password_hash)
+VALUES ($1, $2, $3)
+RETURNING *;
+```
+
+`RETURNING *` hands back the full inserted row (including DB-generated fields like `id` and `created_at`) in the same round trip, instead of requiring a second `SELECT`.
+
+### `PATCH /v1/users/:id/profile` — partial update
+
+The endpoint accepts a **partial payload** — the client sends only the fields it wants to change. The backend inspects which fields were actually present in the request body and builds the `SET` clause dynamically from only those:
+
+```sql
+UPDATE user_profiles
+SET bio = $1,
+    phone = $2
+WHERE user_id = $3
+RETURNING *;
+```
+
+If the client had only sent `bio`, the query would omit `phone = $2` entirely (or set `phone = phone`, i.e. leave it unchanged) rather than overwriting it with `null`.
+
+## Database Triggers
+
+Every table above declares an `updated_at` column, but a plain `UPDATE` statement doesn't touch it automatically — Postgres has no built-in "auto-update this column on modification" behavior the way `created_at DEFAULT now()` works for inserts. There are two ways to keep it accurate:
+
+1. **Manually**, in every single `UPDATE` statement: `SET updated_at = now()` alongside whatever else is being updated. Reliable only if every code path that writes to the table remembers to do it — easy to miss.
+1. **A trigger** — a database-level rule that runs a function automatically whenever a specified event happens on a table, guaranteeing it cannot be forgotten no matter which application code performs the update.
+
+```sql
+CREATE OR REPLACE FUNCTION set_updated_at()
+RETURNS TRIGGER AS $$
+BEGIN
+    NEW.updated_at = now();
+    RETURN NEW;
+END;
+$$ LANGUAGE plpgsql;
+ 
+CREATE TRIGGER trg_users_set_updated_at
+    BEFORE UPDATE ON users
+    FOR EACH ROW
+    EXECUTE FUNCTION set_updated_at();
+```
+
+- The function is written once, in `plpgsql` (Postgres's procedural SQL dialect). `NEW` refers to the row as it will be written after the update — setting `NEW.updated_at` here overrides whatever value (or lack of one) the `UPDATE` statement itself supplied.
+- `BEFORE UPDATE ... FOR EACH ROW` means this runs once per affected row, immediately before the row is actually written.
+- The same trigger function can be reused across every table with an `updated_at` column — just add another `CREATE TRIGGER` pointing at `set_updated_at()` for `user_profiles`, `projects`, and `tasks`.
+
+Triggers generalize beyond timestamps — they're the standard tool for **any** "whenever X happens to this table, automatically also do Y" rule that must hold regardless of which application code triggers it (audit logging, maintaining a denormalized counter, enforcing a cross-table invariant, etc.). The trade-off: logic living in a trigger is less visible to someone reading only the application codebase, so it's worth using deliberately, not as a default place to put business logic.
+
+## Database Indexing
+
+### The Problem: Sequential Scans
+
+Without help, finding a row means Postgres checking rows **one at a time** until it finds a match — a **sequential scan**. With six rows this is instant; with a million or a billion rows, scanning every single one for every query becomes the dominant cost of running the database at all.
+
+### The Analogy: A Book's Index
+
+A book's index maps "Chapter 4 → page 54" so a reader can jump straight there instead of flipping through every page from the start. A database **index** does the same thing for a column: it's a separate, compact, sorted lookup structure mapping column value → physical row location, so the database can jump straight to matching rows instead of scanning the whole table.
+
+Internally, Postgres implements most indexes as a **B-tree** (balanced tree) — a structure that keeps lookups, range scans, and sorted retrieval all efficient (`O(log n)` rather than `O(n)`), which is why both point lookups (`WHERE id = $1`) and sorted range queries (`WHERE created_at > $1 ORDER BY created_at`) benefit from the same index.
+
+```sql
+CREATE INDEX idx_users_email ON users (email);
+CREATE INDEX idx_users_created_at ON users (created_at DESC);
+CREATE INDEX idx_tasks_project_id ON tasks (project_id);
+CREATE INDEX idx_tasks_assigned_to ON tasks (assigned_to);
+CREATE INDEX idx_tasks_status ON tasks (status);
+CREATE INDEX idx_tasks_created_at ON tasks (created_at DESC);
+```
+
+- **Sort direction matters.** An index can be built ascending or descending. If a query's default (or most common) sort is `ORDER BY created_at DESC`, an index built `DESC` lets Postgres return already-sorted results directly from the index, instead of pulling matching rows and then sorting them.
+- **Primary keys are indexed automatically.** Postgres creates a unique B-tree index on the primary key the moment the table (or constraint) is created — that's why `users.id` and `projects.id` lookups are already fast without any extra work.
+- **Foreign keys are *not* indexed automatically.** `tasks.project_id` and `tasks.assigned_to` are foreign keys, but Postgres does **not** index them by default — if joins or filters on those columns are frequent, they need an explicit `CREATE INDEX`, or the join/filter falls back to a sequential scan on the referencing table every time.
+
+### The Rule of Thumb: What to Index
+
+Index a column when it regularly appears in one of these three positions:
+
+1. A **`JOIN ... ON`** condition (e.g. `tasks.project_id` when joining `projects` ↔ `tasks`).
+1. A **`WHERE`** clause used often and at meaningful scale (e.g. filtering tasks by `status`).
+1. An **`ORDER BY`** clause on a frequently-run query (e.g. sorting by `created_at DESC` on a list endpoint).
+
+If a column is rarely queried against, or the table is small enough that a sequential scan is already fast, adding an index there is pure overhead with no real benefit.
+
+### The Trade-off: Indexes Aren't Free
+
+Indexes speed up reads, but they aren't a free win — every `INSERT`, `UPDATE`, or `DELETE` on the table has to also update every index defined on it, which means:
+
+- **Slower writes** — more indexes on a table means more work per write.
+- **Extra storage** — each index is its own on-disk structure, sized roughly proportional to the indexed column(s) and row count.
+
+This is why indexing is deliberate and targeted (driven by actual join/filter/sort patterns), not "index every column just in case." A handful of well-chosen indexes matching real query patterns beats indexing everything.
+
+Beyond the default B-tree, Postgres offers other index types for specific needs: **`GIN`** (great for `JSONB` and array containment queries), **`GiST`** (geometric/full-text search), and **hash indexes** (equality-only lookups). A **`UNIQUE INDEX`** both enforces uniqueness and speeds up lookups on that column (this is exactly what a `UNIQUE` constraint like `users.email` creates under the hood). A **partial index** (`CREATE INDEX ... WHERE status = 'pending'`) indexes only a subset of rows matching a condition — useful when queries consistently filter to a small, hot slice of a much larger table.
+
+## Key Takeaways
+
+- A database's core job is **persistence** — surviving restarts and time — and a **DBMS** exists to provide that plus safe, efficient CRUD, integrity, and security at scale, none of which a plain text file can offer (parsing cost, no structure, no concurrency safety).
+- Backend "databases" specifically mean **disk-based** stores (Postgres, MySQL, MongoDB) — trading raw speed for capacity — versus RAM-based caches (Redis) that trade capacity for speed.
+- **Relational** databases enforce a fixed schema and strong integrity via foreign keys; **non-relational** databases trade that structure for flexibility, pushing correctness onto application code. Postgres's native `JSONB` support closes much of that gap without giving up relational guarantees elsewhere.
+- **PostgreSQL** is a strong default: open source, SQL-standard, extensible, reliable, and with first-class JSON support.
+- Schema design encodes real-world relationships as **one-to-one**, **one-to-many**, and **many-to-many** (via a junction table) — enforced by foreign keys, **referential integrity** (`ON DELETE CASCADE`/`SET NULL`/`RESTRICT`), and **`CHECK` constraints** for arbitrary validation rules.
+- **Migrations** (with up/down pairs) are how schema changes get tracked, versioned, and applied consistently across environments; **seeding** populates development data the same way.
+- Real API endpoints map to specific query patterns: `LEFT JOIN` to embed related data without extra round trips, always-explicit `ORDER BY` on list endpoints, **parameterized queries** to prevent SQL injection, and dynamically constructed filter/sort/pagination clauses built from an application-controlled allow-list.
+- **Triggers** let the database itself guarantee side effects (like maintaining `updated_at`) regardless of which application code performs the write.
+- **Indexes** turn O(n) sequential scans into fast lookups for columns used in joins, `WHERE` clauses, and `ORDER BY` — but cost extra storage and slower writes, so they should be added deliberately based on actual query patterns, not applied everywhere by default.

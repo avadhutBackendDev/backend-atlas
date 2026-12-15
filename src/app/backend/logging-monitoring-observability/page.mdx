@@ -1,0 +1,144 @@
+export const metadata = {
+  title: "Logging, Monitoring and Observability",
+  description: "Three overlapping practices, not a checklist — how to actually know what your distributed backend is doing",
+}
+
+# Logging, Monitoring and Observability
+
+Three overlapping practices, not a checklist — how to actually know what your distributed backend is doing {{ className: 'lead' }}
+
+## Why This Matters: Distributed Systems Need Visibility
+
+Modern backends rarely run as a single process on a single machine — they run distributed, across multiple servers, regions, and services, serving users spread across the world. At that scale, understanding "what is actually happening right now" isn't something you can do by reasoning about the code alone; it requires dedicated practices and tooling.
+
+Worth setting expectations up front: **logging, monitoring, and observability are practices implemented on a spectrum, not a binary you either have or don't.** No real system is "100% observable" — teams implement these incrementally, prioritizing what matters most for their scale and risk profile. Don't feel behind seeing the breadth of tools and terminology in this space; almost nobody implements all of it perfectly.
+
+## The Three Concepts, Defined
+
+### Logging
+
+**Recording events** — every important, suspicious, or security-relevant thing that happens during your application's execution — along with the metadata needed to make sense of it later (user ID, request latency, which function ran, timestamps, etc.). Think of logs as your application's **diary**: a record of what happened and when, written so that when something goes wrong later, you can reconstruct the sequence of events.
+
+### Monitoring
+
+**Continuously tracking the real-time health and performance of your system** — CPU usage, memory, requests processed per second, open database connections, etc. "Real-time" here typically means near-real-time — commonly a 10–15 second delay in practice, since pushing every metric with zero delay would itself overwhelm the monitoring pipeline. Monitoring answers: is the system healthy right now, and how has it trended over time?
+
+### Observability (and Its Three Pillars)
+
+A system is **observable** if you can determine its internal state purely by examining its external outputs — without needing to add new instrumentation or guess. Observability rests on three pillars, and a system typically needs all three in place to be genuinely observable:
+
+1. **Logs** — what happened (the record of discrete events).
+1. **Metrics** — quantified patterns and trends (numeric measurements, aggregated over time).
+1. **Traces** — how a single request moved through the system's components (the transaction's full path).
+
+A **trace** tracks a single request's full journey — where it originated (frontend, load balancer, or the backend itself) and which internal components it touched along the way (handler → service → validation → repository → database) — as one connected transaction, not isolated log lines.
+
+## Monitoring vs. Observability: Why Observability Is the Newer, Bigger Idea
+
+Observability as a discipline is relatively recent (a matter of years, not decades). The historical default — pure monitoring — has a real limitation: it tells you **that** something is wrong (an alert fires, an error rate spikes) but gives you no direct path to **why**. You get informed; you don't get answers.
+
+**Observability**, when properly implemented (logs + metrics + traces working together), tells you both — that something broke, and precisely where and why, by letting you navigate from a high-level alert down to the exact failing request and the exact function where it failed.
+
+## How the Three Pillars Work Together in Practice
+
+A realistic production debugging workflow looks like this:
+
+```txt
+Alert fires (e.g. error rate > 80%, sent via Slack webhook)
+        │
+        ▼
+   Metrics  ──  "error rate is elevated — which endpoint, how bad, since when?"
+        │
+        ▼
+    Logs    ──  "here are the actual failed requests and their error details"
+        │
+        ▼
+   Traces   ──  "this specific request started here, passed through these functions,
+                 and failed at this exact point"
+```
+
+Each pillar contributes a distinct kind of answer: metrics tell you **patterns and trends** ("how many," "how often," "compared to when"), logs tell you **what happened** for a specific event, and traces tell you **how components interacted** for a specific request. Navigating from an alert → metric → log → trace, in that order, is the practical payoff of having all three wired together — rather than staring at a vague "something failed" signal with no path to root cause.
+
+## Logging Concepts
+
+### Log Levels
+
+Most logging libraries let you tag each log entry with a severity **level**, and typically let you filter which levels actually get emitted per environment:
+
+| **Level** | **Meaning** | **Typical use** |
+| --- | --- | --- |
+| **Debug** | Maximum detail, for active troubleshooting | Enabled in development only — too noisy/expensive to keep in production |
+| **Info** | Normal, expected application/business events | E.g. "to-do created," "user logged in" — general successful operations |
+| **Warn** | Something notable, but not an application fault | E.g. a failed login due to a wrong password — a real event, but not your bug |
+| **Error** | An actual failure — validation errors, failed DB queries, etc. | The most common reason logging exists in the first place |
+| **Fatal** | A severe, unrecoverable issue | The application typically stops/restarts after logging one of these, per your infra's restart policy |
+
+A typical setup: return `debug` as the minimum level in development (maximum visibility while iterating locally) and `info` in production (enough signal without drowning in noise) — usually driven by an environment-aware config function, not a hardcoded level.
+
+### Structured vs. Unstructured Logging
+
+- **Unstructured (console) logs** — human-readable plain text, often with color-coding, used in **development**. Easy for a person reading a terminal to scan and spot issues quickly.
+- **Structured logs** — typically **JSON**, used in **production**. Harder for a human to read at a glance, but this is exactly what log-management/aggregation tools (the ELK stack, or Loki/Promtail/Grafana) need: JSON has clearly delimited fields, so tools can reliably parse out `user_id`, `request_id`, `status`, etc., without fragile text-pattern matching. Feeding plain text into these tools produces unreliable or failed parsing at scale.
+
+The same application typically switches formats based on environment — plain text locally for developer ergonomics, JSON in production for tooling compatibility — controlled by the same environment-driven configuration pattern covered in the configuration-management topic.
+
+## Instrumentation and OpenTelemetry
+
+Two terms come up constantly once you're implementing observability rather than just talking about it conceptually:
+
+- **Instrumentation** — the actual practice of measuring specific attributes of your code's execution (timing, tagging requests with metadata, recording custom attributes) — this is the concrete work that makes a system observable, as opposed to just theoretically loggable.
+- **OpenTelemetry (OTel)** — an open, vendor-neutral **standard** (not a single tool) providing SDKs, APIs, and conventions for instrumenting applications consistently, across virtually every major language. Its value: your instrumentation code isn't locked to one specific backend (Datadog, New Relic, a self-hosted Grafana stack) — you can swap the underlying observability platform without rewriting how your application is instrumented, by routing through an OpenTelemetry Collector.
+
+Even when using a proprietary all-in-one platform (like New Relic, shown in the demo below), it's possible to layer in an OpenTelemetry collector for more portable, vendor-neutral instrumentation — worth knowing as an option even if a given project starts with a proprietary SDK directly.
+
+### Worked Example: A Go To-Do App Instrumented with New Relic
+
+The demo walks through a Go backend for a to-do app, instrumented end-to-end with **New Relic** (a proprietary, all-in-one logging/monitoring/observability platform — the practical alternative to self-hosting the open-source Grafana stack described below).
+
+**Setup, at the logger's initialization:**
+
+- A `getLogLevel()` function returns `debug` in development, `info` in production.
+- The log **format** switches between plain console output (development) and JSON (production) — demonstrated live: JSON output is dense and hard to eyeball but ideal for tooling; console output is readable but not machine-parseable.
+
+**Request-level instrumentation, via a New Relic middleware:**
+
+- On every incoming request, the middleware creates a new **transaction** (New Relic's term for what maps conceptually to a trace) and immediately attaches metadata to it: service name (from config), environment, client IP, user agent, request ID, user ID/email, tenant ID, etc.
+- This transaction is stored in the request's `context`, so it's available to every downstream layer (validation → service → repository) without having to re-derive it — this is exactly what stitches together everything that happens for one request into a single, connected trace.
+
+**Inside the `CreateTodo` service method** (a representative business-logic function), several things happen together at each meaningful step:
+
+1. Retrieve the transaction from context; defer ending the transaction segment for this function.
+1. Add function-specific **attributes** to the transaction (e.g. `user_id`, `todo_title`, `priority` if present) — these become searchable/filterable dimensions on the resulting trace.
+1. **Log** an `info`-level message describing the operation being attempted ("initiating to-do creation").
+1. Run the actual database operation (creating the to-do).
+1. On failure — log at `error` level, and record the error on the transaction (so it's visible directly from the trace, not just from a separate log line).
+1. On success — log a `debug`-level message (visible only in development) confirming the created ID, **and** a separate `info`-level **business event log** capturing the created to-do's ID, title, category, and priority — a log entry meant less for debugging and more for tracking what the business/product actually did.
+
+**In the New Relic dashboard**, this instrumentation surfaces as:
+
+- **Metrics** — error rate, average transaction time, throughput, aggregated over a selected time window.
+- **Logs** — individual entries (e.g. an `unauthorized` error), each carrying full context: app name, environment, host, IP, HTTP method/route, timestamp, and a linked **span ID** tying it back to its trace.
+- **Traces/transactions** — drilling into a specific route (e.g. `/todos`) shows its response-time distribution, error rate, and the full call path a request took.
+- **Runtime metrics** — for a Go app specifically, things like garbage-collection time and memory usage are also surfaced, since the language runtime itself is part of what's worth observing.
+
+Clicking through from a metric (elevated error rate) → the underlying logs (the specific failed requests) → the trace (the exact call path that failed) is the concrete, hands-on version of the alert-to-root-cause workflow described earlier.
+
+## Tooling Landscape: Open Source vs. Proprietary
+
+| **Approach** | **Components** | **Trade-off** |
+| --- | --- | --- |
+| **Open-source (self-hosted)** — the "Grafana stack" | **Prometheus** (metrics collection/storage), **Grafana** (dashboards/visualization), **Loki** + **Promtail** (log aggregation and shipping), **Jaeger** (distributed tracing) | Full control, no vendor lock-in, no per-seat/per-GB proprietary pricing — but real operational overhead to deploy, configure, and maintain multiple interconnected systems yourself. |
+| **Proprietary, all-in-one** — e.g. **New Relic**, **Datadog** | A single integrated platform covering logs, metrics, and traces out of the box | Much faster to get running, well-suited to smaller teams without dedicated observability/DevOps capacity — at the cost of vendor pricing and lock-in. |
+
+Neither is objectively "correct" — the right choice depends on team size, existing infrastructure investment, and how much operational overhead the team can absorb versus how much budget it can spend instead.
+
+## Key Takeaways
+
+- **Logging** records discrete events (what happened); **monitoring** tracks system health/performance continuously (near-real-time, ~10–15s delay in practice); **observability** is the broader property of being able to infer a system's internal state from its external outputs — built on the three pillars of **logs, metrics, and traces**.
+- Monitoring alone tells you that something's wrong; full observability (logs + metrics + traces, correlated via a shared request/transaction ID) tells you why, by letting you navigate from an alert straight to root cause.
+- **Log levels** (`debug` → `info` → `warn` → `error` → `fatal`) control verbosity per environment — `debug` in development, `info`+ in production is the standard split.
+- Log in **plain, human-readable text during development** and **structured JSON in production** — the former optimizes for a human reading a terminal, the latter for tooling that needs to reliably parse fields at scale.
+- **Instrumentation** is the concrete work of measuring your code's execution; **OpenTelemetry** is the open, vendor-neutral standard for doing that portably across languages and backends, so you're not locked into one observability vendor's SDK.
+- A real trace/transaction carries request-scoped metadata (service, environment, IP, user/tenant IDs) through every layer of a request's lifecycle via context propagation — this is what lets logs, metrics, and traces all correlate back to the same originating request.
+- Tooling splits into **self-hosted open source** (Prometheus + Grafana + Loki/Promtail + Jaeger) for full control at higher operational cost, versus **proprietary all-in-one platforms** (New Relic, Datadog) for faster setup at the cost of vendor pricing/lock-in — pick based on team size and available DevOps capacity, not on which is "better" in the abstract.
+- This is a **spectrum of practices, not a checklist to complete** — implementing logging, monitoring, and observability well is an ongoing investment that both application developers (instrumenting code) and infrastructure/DevOps teams (operating the collection/storage/visualization pipeline) share responsibility for.

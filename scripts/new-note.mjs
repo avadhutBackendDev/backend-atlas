@@ -9,7 +9,12 @@ import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 const root = join(dirname(fileURLToPath(import.meta.url)), '..')
-const languages = { java: 'java', node: 'js', 'system-design': 'text' }
+const languages = {
+  backend: 'txt',
+  java: 'java',
+  node: 'js',
+  'system-design': 'txt',
+}
 
 const [track, slug, ...titleParts] = process.argv.slice(2)
 const title = titleParts.join(' ').trim()

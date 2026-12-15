@@ -1,0 +1,209 @@
+export const metadata = {
+  title: "Caching, the Secret Behind It All",
+  description: "How a handful of caching layers make the entire internet feel instant",
+}
+
+# Caching, the Secret Behind It All
+
+How a handful of caching layers make the entire internet feel instant {{ className: 'lead' }}
+
+## Introduction: What Is Caching?
+
+In one sentence: **caching is a mechanism that decreases the time and effort needed to perform some piece of work, by reusing a previous result instead of redoing it.**
+
+More technically: caching means keeping a **subset** of some primary data — chosen based on how often it's used, how likely it is to be needed again soon, and other access-pattern signals — in a location that's **faster and cheaper to read from** than the primary source. You never cache everything; you cache the slice of data that's worth the trade-off.
+
+This single technique underpins nearly every high-performance system on the internet — anything operating in the two-digit-millisecond (or lower) latency range is almost certainly leaning on caching somewhere in its stack.
+
+## Why Caching Matters: Real-World Examples
+
+### Google Search
+
+Every search query theoretically requires crawling, indexing, and ranking across billions of web pages — computationally expensive in CPU, memory, and I/O. A query like "what is the weather today" is repeated millions of times a day; recomputing the full ranking pipeline for every single one of those identical requests would be enormous, wasted, repeated work.
+
+Google's answer: a **distributed in-memory caching system** — "distributed" meaning cache servers are spread across the globe, not concentrated in one data center. When a query arrives:
+
+- **Cache hit** — the result is already cached → return it instantly.
+- **Cache miss** — the result isn't cached → run the full search/ranking pipeline, return the result, and store it in the cache for next time.
+
+### Netflix and CDNs
+
+Streaming platforms like Netflix serve many terabytes of video, pre-encoded into multiple resolutions (e.g. 1080p, 720p, 480p) so the right quality can be picked dynamically based on a viewer's device and network speed — this itself is a bandwidth/quality trade-off, not caching per se, but it sets up why the delivery problem is so large.
+
+The delivery problem is solved with a **CDN (Content Delivery Network)**: instead of every user in the world hitting Netflix's originating servers (say, based in the US), copies of the (frequently-requested) content are cached at **edge locations** — servers strategically placed close to users geographically. A viewer in the US gets served from a nearby edge server with minimal latency; a viewer in India gets served from an edge server near them, rather than making a round trip to the US.
+
+Not all content is cached at every edge location — deciding what to cache where involves real-time trend analysis, regional viewing patterns, and cost trade-offs, since cache storage at the edge is more expensive and limited than the originating servers' bulk storage.
+
+### Twitter / X Trending Topics
+
+Computing "what's trending" means analyzing millions of tweets in real time — expensive, GPU/ML-heavy computation. If this were recomputed on every single request to the trending page, the backend would collapse under load almost immediately.
+
+Since trends don't meaningfully change second-to-second (an ongoing election stays "trending" for hours or days, not seconds), it's safe to compute this periodically — say, every few minutes — and cache the result in an in-memory store like Redis. Every user hitting the trending section then reads from the cache instead of triggering a fresh computation.
+
+**The pattern across all three examples**: caching earns its keep whenever you'd otherwise (a) repeat **expensive computation** unnecessarily, or (b) repeatedly transfer **large amounts of data** that doesn't change often. Those two conditions — computational cost and data volume — are the signal to reach for caching.
+
+## Three Levels of Caching (for Backend Engineers)
+
+Caching shows up from hardware all the way up to application code. Scoped to what a backend engineer deals with day to day, three levels matter most:
+
+1. **Network-level** — CDN, DNS
+1. **Hardware-level** — CPU caches (L1/L2/L3), RAM
+1. **Software-level** — in-memory key-value stores (Redis, Memcached) accessed through application code
+
+## Network-Level Caching
+
+### CDN (Content Delivery Networks)
+
+A CDN's job is to cache content on servers geographically close to end users — **edge servers** / **edge nodes** — instead of routing every request back to a single originating server.
+
+Typical CDN request flow:
+
+1. A user requests a resource (image, video, web page) by URL.
+1. The browser issues a **DNS query** to resolve the domain to an IP address.
+1. The **CDN's DNS system** routes the request to the nearest **PoP (Point of Presence)** — a regional cluster of edge servers — based on factors like the user's geographic location and network conditions (e.g. a poor connection might get routed to a PoP serving a lower-quality variant of a video to minimize buffering).
+1. The chosen edge server checks whether the requested content is already cached there:
+   - **Cache hit** → serve it directly from the edge server.
+   - **Cache miss** → the edge server fetches the content from the originating server (which holds the full, authoritative copy of everything), serves it to the user, and caches it locally for subsequent requests.
+1. Cached content is given a **TTL (time to live)** — a duration after which it's considered stale and must be re-fetched from the origin, ensuring users eventually see updated content rather than an indefinitely stale cached copy.
+
+This same pattern applies beyond video — static web assets (JS, CSS, HTML, images) are commonly served via CDN too, which is exactly what platforms like Vercel do with their own edge networks.
+
+### DNS Caching
+
+DNS (Domain Name System) resolution — converting a domain name into an IP address — is itself layered with caching at nearly every hop, because a full DNS resolution is comparatively expensive to redo for every request.
+
+Full resolution flow when nothing is cached anywhere:
+
+1. **Recursive resolver** — the device sends a DNS query to a recursive resolver, typically run by the user's ISP (e.g. Jio, Airtel, Act, in India) or a public resolver (Google DNS, Cloudflare DNS).
+1. The resolver checks **its own local cache** first.
+   - **Hit** → return the cached IP immediately.
+   - **Miss** → it recursively queries further servers: a **root server** (which doesn't know the final IP but points to the right **TLD (top-level domain) server**, e.g. `.com`), which in turn points to the **authoritative name server** for the specific domain, which finally holds the actual IP address.
+1. This resolver is called recursive precisely because it keeps drilling down through referrals until it reaches an authoritative answer.
+
+Caching happens at **multiple independent layers**, checked in this order before a full recursive lookup is ever triggered:
+
+1. **Operating system cache** — Windows/macOS/Linux all keep a local DNS cache; checked before anything leaves the machine.
+1. **Browser cache** — Chrome, Firefox, etc. maintain their own separate DNS cache.
+1. **Recursive resolver cache** — the ISP/public resolver caches previous lookups.
+1. **Authoritative name server cache** (in some setups) — even the servers at the bottom of the chain may cache results to reduce repeated work.
+
+Each layer that has a hit lets every layer below it be skipped entirely — which is exactly why repeat visits to the same domain resolve almost instantly.
+
+## Hardware-Level Caching
+
+CPUs maintain their own multi-tier caches to speed up computation:
+
+```txt
+CPU  →  L1 cache  →  L2 cache  →  L3 cache (shared across cores)  →  RAM (main memory)  →  Disk / network
+```
+
+L1/L2/L3 caches hold recently- or predictively-used data close to the processor so it doesn't have to round-trip to RAM for every operation. This is also why sequential array access is fast: as a CPU detects a sequential access pattern, prefetching logic pulls upcoming memory into cache ahead of time.
+
+The part most relevant to backend engineering is **RAM (main memory)** itself:
+
+- **Fast** — RAM uses capacitors and electrical signals for direct addressing, so any memory address can be reached in roughly constant time regardless of "where" it physically sits — hence Random Access Memory. Compare this to a mechanical hard disk, where a physical head has to move to the right location — a fundamentally slower, sequential-ish operation.
+- **Limited and volatile** — RAM is far more limited in capacity than disk, and **loses its contents entirely on power-off**. This is the trade-off: speed and random access, at the cost of capacity and persistence.
+
+This is exactly why **in-memory databases** (Redis, Memcached) exist as a distinct category: they store their working data in RAM for speed, and — where persistence matters — separately write to disk in the background so data survives a restart, reloading it back into memory on startup. The read/write hot path stays in RAM; only durability is disk-backed.
+
+## Software-Level Caching: In-Memory Key-Value Databases
+
+Technologies like **Redis**, **Memcached**, and managed equivalents (e.g. **AWS ElastiCache**) are commonly described as **in-memory key-value NoSQL databases** — a name built from three distinct properties:
+
+- **In-memory** — data lives in RAM, not disk, which is why they're fast (as covered above).
+- **Key-value** — no rigid schema like a relational database's tables/rows/columns. You have a key, and a value of whatever shape the technology supports (string, list, hash/map, set, sorted set, JSON, etc., depending on the product).
+- **NoSQL** — no enforced structure or SQL query language; access is a simple `GET key` / `SET key value` model rather than joins and aggregations.
+
+**Redis vs. Memcached, briefly**: Memcached is a simpler, pure key-value store with strings as values and no built-in persistence — a straightforward LRU cache. Redis supports richer data structures (lists, hashes, sets, sorted sets, streams), optional persistence (RDB snapshots and/or an AOF append-only log), replication, and pub/sub — which is why Redis has become the more common default for new projects even in pure-caching use cases.
+
+## Caching Strategies
+
+Two strategies come up repeatedly in backend development — and notably, both were already implicitly demonstrated in the Google/Twitter examples above:
+
+### Lazy Loading / Cache-Aside
+
+The application checks the cache first; on a miss, it fetches from the primary store (e.g. the database), returns the result to the caller, and populates the cache so the next request for the same key is a hit.
+
+```txt
+request → cache?
+   hit  → return cached value
+   miss → fetch from DB → store in cache → return value
+```
+
+This is "lazy" because nothing is pre-computed or pre-loaded speculatively — data only enters the cache in response to an actual request for it.
+
+### Write-Through
+
+Every time data is modified (a `POST`/`PUT`/`PATCH` that changes the underlying record), the application updates **both** the primary store and the cache in the same operation/request.
+
+```txt
+write request → update DB  +  update cache (same request)
+```
+
+**Trade-off**: writes get slower (every write now touches two systems instead of one), but the cache is **never stale** — reads are always guaranteed fresh, since cache and database are updated together.
+
+A third pattern worth knowing even though it wasn't covered in the video: **write-behind (write-back)** caching — the write updates the cache immediately and returns, then the database update is queued/flushed asynchronously afterward. This makes writes fast, but introduces a window where a crash could lose the not-yet-flushed write — a durability trade-off write-through avoids.
+
+## Cache Eviction Policies
+
+Because RAM is limited, a cache will eventually fill up — at which point something has to be removed to make room for new data. The mechanism used to decide what gets removed is the **eviction policy**:
+
+| **Policy** | **Behavior** |
+| --- | --- |
+| **No eviction** | No policy is configured — once memory is full, new writes simply fail with an out-of-memory error. Rarely what you actually want in production. |
+| **LRU** (Least Recently Used) | Evicts whichever key was **accessed longest ago**. If key `4` was last touched yesterday and keys `1`, `2`, `3` were all touched today, `4` is evicted first to make room for a new key `5`. |
+| **LFU** (Least Frequently Used) | Evicts whichever key has been accessed the **fewest total times**, regardless of recency. If key `1` has 5 total accesses versus much higher counts for `2`, `3`, `4`, key `1` is evicted first. |
+| **TTL-based** | Each key can be given its own expiration time. When space is needed, the key **closest to expiring** is evicted first (or keys simply expire and are removed on schedule regardless of memory pressure). |
+
+Redis actually supports several more nuanced eviction policies in practice (e.g. `volatile-lru`, `allkeys-lru`, `volatile-ttl`, `allkeys-random`), but the four categories above cover the underlying ideas each of those variants is built from — the version above is a simplified conceptual view of the same principles.
+
+Working with these stores day to day is intentionally simple compared to SQL: no joins, no aggregation pipelines — just `GET`/`SET` (and structure-specific commands like `LPUSH`/`HSET`/`ZADD`) via whatever client library exists for your language (e.g. `node-redis` for Node.js, `redis-py` for Python, `go-redis` for Go). Understanding the mechanics above is what lets you use that simple API well — choosing sensible TTLs, picking the right strategy, and reasoning about staleness — rather than just memorizing commands.
+
+## Common Backend Use Cases for Redis / In-Memory Caching
+
+### 1. Database Query Caching
+
+For an expensive query (heavy joins/aggregations over large tables) that's hit frequently — e.g. a dashboard or landing-page endpoint — cache the result with a TTL. Subsequent requests within that window are served from cache instead of re-running the query, cutting both latency and database load.
+
+Real-world parallel: e-commerce platforms (Amazon) cache product details, prices, and inventory data for popular items, since that data changes far less often than it's read — avoiding a database hit on every single page view during, say, a high-traffic sale.
+
+### 2. Session Storage
+
+After a successful login, a session token is generated and needs to be validated on every subsequent authenticated request. Storing that session in Redis instead of the primary relational database means every authenticated request avoids an extra, unnecessary database round trip — meaningfully cutting per-request latency at scale.
+
+Same logic applies to social-media profile data (Twitter/Facebook) — profile info changes rarely but gets read constantly (especially for high-profile accounts), making it an ideal caching candidate: read-heavy, write-light.
+
+### 3. External API Caching
+
+When your backend depends on a third-party API (e.g. a weather API) that has **rate limits or per-call pricing**, caching the response avoids re-calling the external API for every incoming frontend request. For non-real-time data like weather, caching with a TTL (e.g. one hour) means every request in that window is served from your own cache — protecting you from rate limits and reducing your external API bill.
+
+### 4. Rate Limiting
+
+Rate limiting is typically implemented as **middleware** sitting in front of your route/controller logic:
+
+1. Extract the client's IP from a request header — commonly `X-Forwarded-For` (set by a reverse proxy like Nginx, since the direct connecting IP may belong to the proxy, not the client).
+1. Look up (and increment) a **counter** for that IP in a fast key-value store, scoped to a time window (e.g. "requests in the current minute").
+1. If the counter exceeds the configured limit (e.g. 50 requests/minute) before the window resets, reject the request — typically with **HTTP 429 Too Many Requests**.
+
+This counter is kept in Redis rather than a relational database for two reasons: **latency** (a relational database round trip on every single request would add meaningful overhead to every API call, rate-limited or not) and **load** (thousands of users making frequent requests would flood the database with nothing but rate-limit bookkeeping, crowding out real work).
+
+The scheme described above — a simple per-window counter — is the **fixed window** rate-limiting algorithm. It's simple but has a known edge case: a burst of traffic straddling the boundary between two windows (e.g. 50 requests in the last second of one minute, then another 50 in the first second of the next) can let through nearly double the intended limit. Alternatives worth knowing: **sliding window log** (tracks exact timestamps, no boundary issue, more memory-heavy), **sliding window counter** (a cheaper approximation blending two adjacent fixed windows), and **token bucket** (tokens refill at a steady rate and are consumed per request, naturally allowing controlled bursts) — all commonly implemented on top of the same Redis primitives (`INCR` + `EXPIRE`, or Redis's `TTL`-aware sorted sets for the log-based variants).
+
+## A Note on Caching's Hard Edge: Invalidation
+
+There's a well-known engineering saying (usually attributed to Phil Karlton): "There are only two hard things in computer science: cache invalidation and naming things." Worth internalizing why, even briefly:
+
+- **Staleness risk** — any cached value can drift from the source of truth the moment the underlying data changes. Lazy/cache-aside caching alone doesn't solve this; something has to actively invalidate or refresh the cache when the primary data changes (a shorter TTL, or explicit invalidation in the same write path, similar in spirit to write-through).
+- **Cache stampede / dog-piling** — if a popular, expensive-to-compute key expires and a large burst of concurrent requests all miss the cache at the same moment, they can all simultaneously hammer the primary database to recompute the same value — briefly erasing the whole benefit of caching. Common mitigations: a short-lived lock so only one request recomputes the value while others wait, or jittering TTLs slightly per key so many keys don't all expire in the same instant.
+
+These aren't exotic edge cases — they're the two things that separate "we added Redis" from "our caching layer is actually reliable," and worth keeping in mind from the first time a TTL is chosen, not after the first incident.
+
+## Key Takeaways
+
+- **Caching** = keeping a frequently-needed subset of data somewhere faster/cheaper to access than the primary source, to avoid repeating **expensive computation** or **moving large amounts of data** unnecessarily.
+- Backend-relevant caching happens at three levels: **network** (CDN, DNS), **hardware** (CPU caches, RAM), and **software** (Redis/Memcached-style in-memory key-value stores) — and DNS/CDN resolution alone chains through multiple cache layers (OS → browser → resolver → authoritative server) before ever doing full work.
+- In-memory databases like Redis are fast because they live in **RAM**, not disk — trading capacity and persistence (RAM is volatile and limited) for speed (constant-time random access, no mechanical seek).
+- Two dominant caching strategies: **lazy/cache-aside** (populate the cache reactively, on a miss) and **write-through** (update cache and database together, keeping reads always fresh at the cost of slower writes) — plus **write-behind** as a faster-but-riskier third option.
+- **Eviction policies** (No eviction, LRU, LFU, TTL-based) decide what gets removed when a fixed-capacity cache fills up.
+- Classic backend use cases: **expensive DB query caching**, **session storage**, **caching calls to rate-limited/paid external APIs**, and **rate-limiting counters** — all favor Redis over a relational database specifically because relational-DB round trips add latency and load that a simple in-memory key-value lookup avoids.
+- Caching isn't free of risk: **invalidation/staleness** and **cache stampedes** are the real engineering challenges once caching is in production, not just "add Redis and forget about it."

@@ -1,0 +1,171 @@
+export const metadata = {
+  title: "Full-Text Search Using Elasticsearch",
+  description: "Why \"WHERE column LIKE '%term%'\" stops working at scale — and what an inverted index does instead",
+}
+
+# Full-Text Search Using Elasticsearch
+
+Why "WHERE column LIKE '%term%'" stops working at scale — and what an inverted index does instead {{ className: 'lead' }}
+
+## The Problem: Why Simple Database Search Breaks at Scale
+
+Picture 2005: you're a backend engineer at a growing e-commerce company with ~5,000 products, and you need to power product search. The obvious solution is a relational query:
+
+```sql
+SELECT * FROM products
+WHERE name ILIKE '%laptop%' OR description ILIKE '%laptop%';
+```
+
+`ILIKE` performs a case-insensitive match, and the `%` wildcards mean "match regardless of what comes before/after the term." At 5,000 rows, this comfortably returns in ~50ms. Life is simple.
+
+Then the company grows — to millions of products. The exact same query now takes **30 seconds** instead of 50 milliseconds. On top of the raw slowness, new requirements pile on:
+
+- **Relevance** — a search for "laptop" should surface a MacBook Pro before a laptop bag; right now, results come back in whatever order the database happens to scan them in, with no concept of "which result actually matters most."
+- **Typo tolerance** — customers rushing through a sale type "laptp" instead of "laptop," and the search should still understand the intent.
+
+This is precisely the set of problems that gave rise to dedicated search engines like Elasticsearch.
+
+## The Librarian Analogy: What a Relational Database Actually Does
+
+Think of a relational database as a librarian who knows exactly where every book physically sits — but who, when asked "find me books about machine learning," can only answer by walking the entire library, checking every single book's title and contents one at a time, until they've covered every shelf.
+
+This has two concrete failure modes:
+
+1. **Speed** — the librarian's search time scales directly with the size of the library. A shelf of 100 books takes seconds; a library of a billion books takes days. A `LIKE`/`ILIKE` query behaves identically: the database scans every row, examines every text field, and does character-by-character pattern matching — thorough, but $O(n)$ in the number of rows.
+1. **No sense of relevance** — if the librarian finds one book literally titled "Introduction to Machine Learning" and another book that only mentions "machine learning" once, in passing, on its last page, it has no way to know the first book is obviously the better answer. Both come back as equally valid matches, in arbitrary order.
+
+`ILIKE`-based search in a relational database inherits exactly these two weaknesses: brute-force scanning, and zero concept of ranking results by relevance.
+
+## The Big Idea: Inverted Index
+
+Around the same time (mid-2000s), the web was going through an "information explosion" — Google indexing billions of pages, Amazon cataloging millions of products, LinkedIn indexing millions of profiles — all needing search results in milliseconds, not seconds, because latency at that scale directly costs conversions and revenue.
+
+The breakthrough wasn't new in 2005 — it traces back to information-retrieval research going back to the **1960s** — but the core idea is simple and genuinely clever: **flip the problem**.
+
+Instead of, for every search, walking through every document to check whether it contains the search term (document → term), pre-build a lookup that goes the other way: for every term, record which documents contain it, and where (term → document). This structure is called an **inverted index**.
+
+```txt
+Term        →  Documents it appears in (and positions)
+─────────────────────────────────────────────────────────
+"machine"   →  Introduction to Machine Learning (pages 1, 15, 23)
+               The Machine Age (pages 5, 89)
+               Coffee Machine Manual (page 1)
+ 
+"learning"  →  Introduction to Machine Learning (pages 1, 16, 24)
+               Learning to Cook (2 occurrences)
+               Deep Learning Fundamentals (3 occurrences)
+```
+
+Now, answering "find books about machine learning" is a direct lookup against the `machine` and `learning` entries — no scanning the whole library required. This is the foundational data structure behind nearly every modern full-text search engine, including **Elasticsearch**, which itself is built on top of **Apache Lucene** — the underlying inverted-index library that predates Elasticsearch and also powers other search tools (e.g. Apache Solr). Elasticsearch isn't the only option either — modern PostgreSQL has its own built-in full-text search support, also usable for exactly this class of problem.
+
+## Relevance Scoring: The BM25 Algorithm
+
+Beyond speed, the inverted index also naturally enables **relevance scoring** — ranking matches by how good a match they actually are, not just returning every match unordered. Elasticsearch (via Lucene) uses an algorithm called **BM25** ("Best Matching 25") to compute a relevance score per document, based on several signals:
+
+### Term Frequency (TF)
+
+How often the search term appears **within a single document**. In Elasticsearch, a "document" is the unit of data being indexed — a JSON object, conceptually similar to a MongoDB document, corresponding roughly to a row in a relational table. If "machine" appears many times in Introduction to Machine Learning, that document scores higher for the query "machine" than a document where it appears once.
+
+### Document Frequency / Inverse Document Frequency (IDF)
+
+How common the term is **across the entire corpus** of documents. The important subtlety here: **rarer terms are more valuable signals of relevance than common ones**. If "the" appears in every single document, its presence tells you almost nothing about relevance — so BM25 (via the inverse document frequency component) down-weights very common terms and up-weights terms that appear in relatively few documents, since a rare, matching term is a much stronger signal that a document is actually about what you're searching for.
+
+### Document Length
+
+How long the document is overall. A short document where the term appears twice is a proportionally stronger match than a long document where it also appears twice — BM25 normalizes for this so long documents don't get an unfair advantage just by containing more words overall.
+
+### Field Boosting
+
+Where in the document the term appears matters — not just whether it appears. A match in a book's **title** is treated as far more relevant than a match in its **description**, which in turn outranks a match buried in the body **content**. Elasticsearch lets you configure this explicitly per query (e.g. "boost matches in `title` 3x over matches in `content`") via its query DSL — a JSON-based query language with rich configuration for exactly this kind of tuning. This is entirely under your control, not a fixed rule — you can invert or reweight it for a use case where, say, content matches should matter more.
+
+**You don't need to master BM25's internals to use Elasticsearch effectively.** Unlike database fundamentals — indexing, query optimization, schema design — which you genuinely need to deeply understand as a backend engineer (they touch ~99% of what you build), Elasticsearch is closer to a tool you configure well by following documentation and established patterns. Knowing when to reach for it, and the basic mental model of inverted indexes + relevance scoring, covers the large majority of real use cases.
+
+## Text Analysis: `text` vs. `keyword` Fields
+
+When indexing data into Elasticsearch, each field is mapped to a type that determines how it's processed:
+
+- **`text`** — the field is run through an **analyzer** (tokenizer + filters: lowercasing, splitting on whitespace/punctuation, optionally stemming and removing stopwords) before being indexed. This is what powers "fuzzy," partial, relevance-ranked matching — the field is broken into searchable terms, not treated as one exact string.
+- **`keyword`** — the field is indexed **exactly as-is**, with no analysis — used when you need exact matching (e.g. `sentiment: "positive"`), sorting, or aggregations, where breaking the value into searchable terms would be meaningless or actively wrong.
+
+Choosing the right type per field is one of the first real design decisions when setting up an Elasticsearch index — get it backwards (e.g. `keyword` on a description field) and you lose full-text matching entirely on that field.
+
+## Typo Tolerance and Fuzzy Search
+
+Because Elasticsearch tokenizes and analyzes text rather than doing literal substring matching, it can support **fuzzy matching** — tolerating small input errors (typos, transpositions, missing letters) based on **edit distance** (how many single-character insertions/deletions/substitutions separate two strings — also called Levenshtein distance). A search for `"treading"` can still be matched against `"trending"` because they're within a small edit distance of each other, letting the engine infer the likely intended term.
+
+This is exactly the mechanism behind **type-ahead / autocomplete search UIs** (as seen on Google, Amazon, etc.) — results update as you type, tolerate minor typos, and rank by relevance, all powered by the same inverted-index + scoring foundation.
+
+## Elasticsearch Beyond Search: The ELK Stack
+
+Elasticsearch isn't only used for user-facing search — it's also a cornerstone of **log management and observability**, via the **ELK stack**:
+
+- **E**lasticsearch — stores and indexes logs, making them fast to search and aggregate.
+- **L**ogstash — ingests, transforms, and ships log data into Elasticsearch.
+- **K**ibana — visualizes and dashboards the indexed log data.
+
+If your company already runs Elasticsearch as part of an ELK-based logging/observability setup, that's a strong practical reason to reuse it for full-text search too, rather than standing up a second, separate system.
+
+## Terminology: Elasticsearch vs. a Relational Database
+
+| **Relational database** | **Elasticsearch** |
+| --- | --- |
+| Table | Index |
+| Row | Document (a JSON object) |
+| Column | Field |
+| Schema | Mapping |
+
+## Benchmark Demo: Postgres `ILIKE` vs. Elasticsearch
+
+The video runs a real side-by-side comparison using a dataset of **50,000 review records** (`review` text + `sentiment` label), loaded identically into:
+
+- A **PostgreSQL** table (`reviews`: `id`, `review` text, `sentiment` text) hosted on Neon (serverless Postgres).
+- An **Elasticsearch index** (`reviews`) with `review` mapped as `text` and `sentiment` mapped as `keyword`.
+
+Both instances were deployed in the same region (`us-west`) specifically to remove network distance as a variable, isolating the comparison to query execution time itself.
+
+**Queries compared, for the same search term:**
+
+```txt
+-- Postgres
+SELECT id, review, sentiment
+FROM reviews
+WHERE review ILIKE '%laptop%';
+// Elasticsearch (conceptually — a match/query-string style query)
+{
+  "query": {
+    "query_string": {
+      "query": "*laptop*",
+      "fields": ["review"]
+    }
+  }
+}
+```
+
+Both endpoints stream results back to the frontend as soon as each one finishes, so the two search backends can be timed and compared independently in the same UI, without one blocking on the other.
+
+**Results:**
+
+| **Search term** | **Postgres (`ILIKE`)** | **Elasticsearch** |
+| --- | --- | --- |
+| `laptop` | ~3–4 seconds | ~1 second |
+| (a broader term, ~8,000 matches) | ~7.5 seconds | ~500 milliseconds |
+
+Same result counts in both cases (the comparison was kept fair — both queries used case-insensitive, wildcard-style matching) — but Elasticsearch consistently returned results in a fraction of the time, and the gap widens as the match count grows, since `ILIKE` degrades toward a full sequential scan while Elasticsearch's inverted index lookup stays fast regardless of corpus size.
+
+## When to Reach for Elasticsearch (and When Not To)
+
+- If you need full-text/typo-tolerant/relevance-ranked search, you have two realistic options: **PostgreSQL's built-in full-text search** (`tsvector`/`tsquery`, GIN indexes) or a **dedicated engine like Elasticsearch**.
+- **Lean toward Postgres full-text search** if your data already lives there, your search needs are moderate, and you'd rather not operate a second piece of infrastructure.
+- **Lean toward Elasticsearch** if you need best-in-class relevance tuning, very high search volume/scale, or you already run Elasticsearch for something else (like ELK-based logging) — reusing existing infrastructure is a real cost/complexity win.
+- Either way: don't reach for `ILIKE '%term%'` once your table grows past a small size — it's the single biggest, most common performance trap in search-like features built on a relational database alone.
+
+## Key Takeaways
+
+- `ILIKE '%term%'`-style search works fine at small scale but degrades toward a full sequential scan as data grows — this is exactly the same underlying limitation as an un-indexed `WHERE` clause, just applied to substring matching instead of equality.
+- The **inverted index** — mapping term → documents containing it instead of document → terms it contains — is the foundational idea that makes fast full-text search possible, and is what Apache Lucene (and by extension Elasticsearch) is built on.
+- **Relevance scoring (BM25)** ranks matches using term frequency (in-document), inverse document frequency (rarity across the corpus), document length normalization, and configurable field boosting (title \> description \> content, by default) — solving the "which result actually matters most" problem a plain database query can't.
+- Elasticsearch's `text` fields are analyzed (tokenized, lowercased, stemmed) to enable fuzzy/partial matching; `keyword` fields are stored exactly as-is for exact matching, sorting, and aggregations — choosing the right one per field is a key early design decision.
+- **Fuzzy matching** (edit-distance-based) is what powers typo tolerance and type-ahead search experiences.
+- Elasticsearch also anchors the **ELK stack** for log management/observability — a common reason teams already have it available for search use cases too.
+- Practically: as a backend engineer, deep database mastery is non-negotiable, but Elasticsearch is more of a well-documented tool you reach for and configure correctly when the use case calls for it — you don't need to internalize BM25's math to use it well.
+- The benchmark demo showed Elasticsearch returning results in ~500ms–1s against 50,000 rows, versus ~3.5–7.5s for the equivalent Postgres `ILIKE` query — the gap grows as match volume grows, which is the real-world version of the "30 seconds instead of 50 milliseconds" story that opened this topic.

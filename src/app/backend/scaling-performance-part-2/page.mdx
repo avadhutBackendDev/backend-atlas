@@ -1,0 +1,209 @@
+export const metadata = {
+  title: "Backend Scaling and Performance Engineering: Part 2",
+  description: "Load balancers, database scaling, CDNs, async processing, microservices, and serverless — and the mental models that tie them all together",
+}
+
+# Backend Scaling and Performance Engineering: Part 2
+
+Load balancers, database scaling, CDNs, async processing, microservices, and serverless — and the mental models that tie them all together {{ className: 'lead' }}
+
+## Introduction
+
+This continues directly from Part 1, picking up where horizontal scaling left off. Part 1 covered latency/throughput/utilization, bottleneck-finding, database query performance (N+1, indexes, connection pooling), caching patterns, and the vertical-vs-horizontal scaling trade-off. This part covers what actually makes horizontal scaling work, how to scale the stateful parts of a system (databases), global-scale caching (CDNs), reducing perceived latency (async processing), and two commonly-hyped architectural choices (microservices, serverless) evaluated honestly against their real costs.
+
+## Statelessness: The Enabler of Horizontal Scaling
+
+Horizontal scaling only works if **any instance can serve any request with identical results** — this property is called **statelessness**. Its opposite, **statefulness**, means an instance holds data exclusive to itself that other instances can't see.
+
+**Two concrete failure modes when statelessness is violated:**
+
+- **Sessions stored in memory**: a user authenticates against instance A, which stores their session in its own local memory. Their next request is routed (by the load balancer) to instance B — which has no knowledge of that session — and incorrectly returns `401 Unauthorized`, even though the user is genuinely logged in.
+- **Files saved to local disk**: a file uploaded via instance A is saved to A's own local storage. A later request routed to instance C can't find it.
+
+**The fix, generalized**: any state that needs to persist or be shared must live **outside** every individual server instance, in a centrally-accessible store — Redis for sessions/caches, S3 (or equivalent object storage) for files, a shared/managed database (not a per-instance SQLite file) for persistent data. This is the real meaning of "horizontal scaling requires planning your stack from the ground up" — it's a code and architecture decision, not just an infrastructure toggle the way vertical scaling is.
+
+## Load Balancers
+
+A load balancer is a mandatory, foundational component of horizontal scaling — it's the single point where every client request arrives, and where the decision of which server instance should handle it gets made. Without one, there's no mechanism to actually distribute traffic across multiple instances at all.
+
+### Load Balancing Algorithms
+
+| **Algorithm** | **How it decides** | **Best suited for** |
+| --- | --- | --- |
+| **Round robin** | Rotates requests across instances in strict sequence (A → B → C → A → …) | Instances of equal capacity, handling roughly uniform-cost requests |
+| **Weighted round robin** | Same rotation, but higher-capacity instances receive proportionally more requests (e.g. an 8GB/4-core instance gets 2x the requests of a 4GB/2-core one) | Instances with genuinely different capacities |
+| **Least connections** | Routes to whichever instance currently has the fewest active connections | Mixed request costs — cheap and expensive requests together — since round robin can accidentally stack multiple expensive requests onto one instance |
+| **Weighted least connections** | Least connections, adjusted for instance capacity | Mixed request costs and mixed instance capacities |
+| **Least response time** | Favors instances that have recently responded fastest | Detecting and routing around instances that are already struggling |
+| **Resource-based** | Routes based on real-time CPU/memory usage reported by each instance | Environments where resource pressure is the clearest signal of capacity |
+
+**Why "dumb" round robin can hurt you**: if request costs vary wildly (e.g. a simple `SELECT` taking 200–300ms vs. a request involving an external API call plus a heavy indexed write taking ~2 seconds), round robin has no awareness of this and can easily stack several expensive requests onto the same instance in sequence — risking a crash purely from bad luck in request ordering, not actual overload. Connection-aware algorithms (least connections and its weighted variant) address this directly, since a connection naturally stays "active" for the full duration a request is being processed.
+
+### Health Checks
+
+A load balancer continuously pings every instance (e.g. a lightweight test `GET` request every second) expecting a `200` response. The moment an instance fails to respond correctly (timeout, `502`, `503`, etc.), the load balancer stops routing real user traffic to it — but keeps sending the lightweight health-check pings. Once the instance starts responding successfully again, it's automatically returned to the routing pool. This prevents users from repeatedly hitting a dead instance and seeing cascading errors, without requiring any manual intervention to detect recovery.
+
+## Database Scaling
+
+Unlike stateless application servers, a database **can't simply be duplicated** the way you'd add another identical server instance — it holds data that must stay consistent, which is what makes database scaling genuinely harder than application-layer scaling.
+
+### Read Replicas
+
+**The architecture**: one **primary** (a.k.a. master) instance handles all writes; one or more **read replicas** (secondary/slave instances) hold copies of the same data and serve only `SELECT` queries. In a typical SaaS workload, a large majority of requests (often 70%+) are reads — so most of the load shifts off the primary entirely, and replicas placed in different geographic regions also reduce read latency for users near them.
+
+**The trade-off: consistency, via replication lag.** Data written to the primary takes real time — bound by physical distance and the underlying replication mechanism — to propagate to replicas (e.g. ~200–300ms between a US primary and an India-based replica). If a user updates their name and the client immediately re-fetches the profile, that read might land on a replica that hasn't received the update yet, silently showing stale data right after the user was told the update succeeded — a confusing, and in payment/invoice contexts potentially damaging, experience.
+
+**Mitigations**, each with its own trade-off:
+
+1. **Route reads-after-write to the primary** — if a write just happened on a given entity, route the immediately-following read to the primary instead of a replica.
+1. **Track replication lag and delay reads** — wait until replication is confirmed complete before serving the read (adds latency, but guarantees freshness).
+1. **Delay the client-side refetch slightly** — architect the frontend to wait a beat before re-fetching, rather than firing immediately on a successful write response.
+
+This is the same fundamental trade-off the **CAP theorem** describes — you can't get instant consistency across geographically distributed copies of data without paying a latency cost somewhere, and different systems make different, deliberate choices about where to absorb that cost.
+
+Modern managed database providers (RDS, Google Cloud SQL, etc.) make configuring read replicas — and handling their internal consistency mechanics — a matter of a few configuration toggles rather than something you build yourself.
+
+### Sharding (Partitioning)
+
+**The problem**: a single table with billions of rows (e.g. an e-commerce `orders` table) becomes slow to query even with proper indexing, purely from sheer volume, and a single database instance eventually can't absorb enough request throughput regardless of tuning.
+
+**The fix**: physically split the table across multiple separate database instances based on a chosen **sharding key** — e.g. splitting an `orders` table by date range, with January–June orders on one instance and July–December on another (or, at larger scale, one shard per month). The application/routing layer decides, based on the sharding key, which physical shard to query before making the request.
+
+**Two direct benefits**: each shard now holds a fraction of the total rows (faster queries against a smaller dataset), and multiple physical instances mean more aggregate request throughput than a single instance could provide.
+
+### Modern Distributed Databases
+
+Current-generation distributed database products (PlanetScale — MySQL-compatible, built on Vitess; Neon — a Rust-based serverless Postgres; CockroachDB; YugabyteDB) handle sharding, replication, and distributed transactions largely automatically, abstracting away much of this complexity.
+
+**Practical guidance**: unless you have deep database administration expertise, don't build your own replication/sharding/backup infrastructure from scratch — pick a managed provider based on features, pricing, and team familiarity. You still need to understand these concepts (replication, sharding, backup frequency, replica placement) well enough to **configure** them correctly through your provider's console — but the actual mechanics of executing replication or splitting shards are not something you should be implementing yourself in most real-world situations.
+
+## CDNs: Caching at the Global/Geographic Level
+
+(This is a higher-altitude complement to the caching patterns covered in Part 1 and the dedicated caching topic — a layer of caching that operates on physical geography rather than within a data center.)
+
+### The Physics Constraint
+
+Data through fiber-optic cables travels at roughly 200,000 km/second — a hard physical ceiling, not a technology limitation that better engineering can improve away. A round trip between, say, Tokyo and a US-East (Northern Virginia) data center — roughly 20,000 km — costs **~100ms minimum**, purely from distance, before any actual server-side processing (deserialization, business logic, database queries, external API calls) is even counted. Once you add realistic processing time, total latency for a distant user can easily reach 500–800ms.
+
+### How CDNs Solve It: Edge Locations
+
+CDNs place **edge locations** (a.k.a. Points of Presence, PoPs) physically close to users — cutting the round-trip distance from ~20,000km down to ~100–200km, and the corresponding latency from ~100ms down to ~2–3ms. Beyond the direct latency win, this also **reduces load on the primary server**, since edge nodes absorb a large share of traffic that would otherwise reach the origin directly.
+
+### What Belongs in a CDN
+
+- **Static content** — JS/CSS bundles, HTML, images, videos, fonts. Since these don't change often, caching them at the edge is close to a pure win, and is exactly how most SPA/static-site deployments already work.
+- **Cacheable API responses** — data that doesn't change frequently (e.g. a product catalog) can also be cached at the edge. Cache **invalidation** ("purging" in CDN terminology) is handled via mechanisms like Cloudflare's cache tags — tagging cached content (e.g. by user ID) so a specific update can trigger targeted purging instead of invalidating everything.
+
+### CDNs as a Security Layer
+
+Placing a CDN (e.g. Cloudflare) in front of an origin server also provides **DDoS mitigation** — malicious, distributed traffic gets absorbed and filtered across the CDN's massive global network (with detection mechanisms like automatic CAPTCHA challenges for suspicious traffic) before it ever reaches the origin, protecting against both service outages and runaway autoscaling costs from an attack.
+
+### Edge Computing vs. Traditional CDN Caching
+
+Traditional CDN behavior is purely retrieval — a request for a known static file gets that exact file back, with no processing. **Edge computing** extends this by running actual **code/processing at the edge node itself**, before returning a response.
+
+**Why this is fast**: edge nodes are deployed in far greater numbers, and much closer to users, than primary data centers — historically built in collaboration with ISPs specifically at "the edge" of the network, the first point of contact for a user's request. Running logic there, even logic that takes the same raw processing time as it would centrally, still wins overall because the round-trip distance is so much shorter.
+
+**Concrete use cases:**
+
+- **Authentication short-circuiting** — validating a session/token at the edge and immediately returning `401` for invalid requests (in ~2–3ms instead of ~100ms+), without ever bothering the origin server with traffic that was never going to succeed.
+- **Localization/personalization** — inspecting request headers (e.g. `Accept-Language`) at the edge to serve region-appropriate content directly, without a round trip to the origin.
+
+**Constraints that limit edge computing's scope**: edge infrastructure runs on comparatively limited resources (often ~1GB RAM / single core, since it's historically ISP-hosted infrastructure, not dedicated data-center capacity), and edge runtimes (e.g. **Cloudflare Workers**, built on **V8 isolates** — the same JS engine underlying Chrome) impose real restrictions: no filesystem access, no arbitrary TCP connections, etc. **Edge computing complements primary servers for specific, well-suited logic — it doesn't replace them.**
+
+## Asynchronous Processing
+
+(This is the same underlying mechanism as the dedicated task-queues/background-jobs topic — this section frames it specifically as a latency-reduction technique, and one worth adopting early rather than only once you hit scale.)
+
+**The core idea**: identify operations where the user doesn't need to see the result of a downstream step immediately — only an acknowledgment that the action was accepted — and move that downstream step off the request's critical path.
+
+**Worked examples:**
+
+- **Team/workspace invites**: after saving the invite record to the database (~50–80ms), sending the actual invitation email via an external provider can easily add another 200–300ms. Since the user only needs to see "invite sent" — not confirmation the email round-tripped through an external API — pushing the email-send step into a background queue cuts perceived latency from ~400ms down to ~100ms.
+- **Video processing (the YouTube model)**: after an upload completes, generating thumbnails, encoding multiple resolutions, and generating subtitles all happen asynchronously — users neither expect nor need these to complete within any specific, immediate window.
+- **Account deletion**: deleting a user's data across many related tables (to-dos, categories, profile, schedules, etc.) can take seconds if a user has years of accumulated data. Doing this synchronously means an 8-second spinner on "delete account" — a bad experience regardless of the underlying reason. Instead: run a fast existence/auth check (~50–80ms), return success immediately, and push the actual multi-table deletion work to a background worker that can safely take however long it needs, since nothing is blocking on it.
+
+**Tooling**: Redis-backed queues (e.g. via **BullMQ** for Node.js) or RabbitMQ are the standard choices — providing retries, rate limiting, and other production-grade queue behavior out of the box, so this isn't something to build from scratch.
+
+**When to reach for this**: unlike horizontal scaling (typically adopted once you hit a real traffic threshold), asynchronous processing is worth adopting **early** — the benefits (reduced perceived latency, resilience to slow downstream dependencies) are available from day one, at very low implementation cost, wherever an operation's result doesn't need to be visible to the user instantly.
+
+## Microservices vs. Monoliths
+
+A **monolith** is a backend built and deployed as a single unit — all functionality (auth, orders, notifications, payments, etc.) lives in one codebase and runs as one deployable process (or horizontally-scaled copies of that same process). Monoliths are simpler to develop, test, and deploy, purely because everything lives and moves together.
+
+**The key reframe**: microservices are primarily a solution for **scaling teams/organizations**, not for scaling machine performance — a monolith can always be horizontally scaled just fine. Microservices only become relevant once you're dealing with **large engineering organizations** (order-of-magnitude: hundreds of developers), where monoliths start showing organizational friction:
+
+1. **Deployment coupling** — one team's ready-to-ship change can get blocked or delayed by another team's in-progress, not-yet-ready change sitting in the same deployable unit (mitigable with feature flags and disciplined branching at smaller scale, but this becomes a genuine structural problem at large team sizes).
+1. **Independent scaling** — a monolith scales as one unit; you can't scale just the payments module more aggressively than the notifications module if they're bundled together.
+1. **Technology flexibility** — different parts of a system may have genuinely different best-fit languages (e.g. Node/Python for rich library ecosystems around a specific format like Markdown parsing, vs. Go/Rust for CPU-bound image processing where the performance gap can be 10x). A monolith locks you into one runtime for everything.
+
+**The real costs of microservices** — genuinely significant, not incidental:
+
+- **Network calls replace function calls** — what used to be an in-process call becomes an HTTP/gRPC call across a real network, introducing latency and an entirely new failure mode (the call can simply fail) that in-process calls never had — requiring explicit retry logic, timeouts, and failure handling.
+- **Debugging complexity** — tracing a single request that flows through four separate services now means correlating logs across four separate systems, not one — effectively mandating distributed tracing infrastructure just to debug what used to be a single stack trace.
+- **Data consistency across services** — each service commonly owns its own database, reintroducing the replication-lag-style consistency problems covered above, but now between logically distinct services rather than just database replicas.
+
+**When it's actually worth it**: a large team with genuinely clear organizational boundaries, real independent-scaling needs, and/or real cross-cutting technology requirements. Absent all of these, the operational complexity generally outweighs the benefits — **microservices are a significant, costly architectural commitment, not a default best practice.**
+
+## Serverless Computing
+
+### The Problem With Traditional Server Provisioning
+
+Running a traditional server means committing to a fixed capacity (RAM, CPU, disk) ahead of time — which forces **capacity planning**, i.e. predicting user traffic in advance:
+
+- **Under-provision**, and a traffic spike crashes or severely slows the service — real financial and reputational cost.
+- **Over-provision**, and you pay continuously for capacity that mostly sits idle — also a real financial cost, just a different one.
+
+**Autoscaling** helps, but has its own real limits:
+
+- **Spin-up time** — booting a new instance (OS boot, application configuration, network exposure) takes real time (seconds to minutes); a traffic spike arriving faster than that window can still overwhelm the system before new capacity comes online.
+- **Min/max limits** — set the maximum too low, and you're back to under-provisioning once demand exceeds it; set it too high, and a genuine spike (or an attack) can generate an enormous, unbudgeted bill.
+- **Reactiveness, not prediction** — autoscaling triggers after a resource threshold (e.g. 70% memory) is crossed, meaning the system is already under load by the time scaling begins — it can't anticipate a spike before it happens.
+- **Always-on minimum cost** — even a minimally-configured autoscaling setup has a floor (at least one running instance of some baseline capacity), so you pay a nonzero cost even during zero-traffic periods.
+
+### What Serverless Actually Means
+
+Serverless doesn't mean "no servers" — it means **you stop managing them**. You provide **functions** and the **events** that trigger them; the provider handles everything about the underlying machine. An **API Gateway** sits in front, mapping incoming HTTP routes to specific function invocations.
+
+**The computing model difference**: instead of an always-on server waiting for requests, a function instance is spun up **on-demand**, when a matching event/request arrives, runs, returns a response, and either terminates shortly after or is kept briefly "warm" for reuse on the next request.
+
+**The pricing model difference**: you pay only for the actual compute time consumed processing requests — not for 24/7 uptime — which can produce meaningfully lower costs for genuinely bursty or infrequent workloads.
+
+### The Cold Start Problem
+
+Since a serverless function instance doesn't exist until triggered, the very first invocation (or one after the instance has been recycled) pays a **cold start** cost — the time to spin up a fresh execution environment. This is serverless's most persistent, structural limitation. Two dominant causes, and their corresponding mitigations:
+
+1. **OS/VM boot time** — mitigated by lightweight microVM technologies purpose-built for fast boot, most notably **Firecracker** (AWS's KVM-based microVM technology, used underneath AWS Lambda) — now something of an industry standard for serverless infrastructure.
+1. **Language runtime overhead** — interpreted languages (JavaScript, Python) avoid a compilation step and start faster than compiled/JVM-based languages in a cold-start context. **Cloudflare Workers** push this further with **V8 isolates** (the JS engine behind Chrome), claiming sub-millisecond isolate startup — combined with Firecracker-style or isolate-based approaches, modern serverless platforms have brought cold starts down to roughly single-digit milliseconds in the best cases, though the phenomenon itself can never be fully eliminated given how the model fundamentally works.
+
+A third, cruder mitigation some teams still use: automated periodic "warm-up" pings to keep an instance alive — though overusing this defeats serverless's core cost advantage by effectively paying for always-on capacity again.
+
+### Other Serverless Limits
+
+- **Execution time limits** — most providers cap how long a single function invocation may run (e.g. AWS Lambda's 15-minute ceiling), making serverless unsuitable for genuinely long-running operations.
+- **Statelessness is mandatory, not optional** — since the underlying machine can be replaced between invocations, long-lived stateful patterns (persistent TCP database connections, WebSocket connections) don't map cleanly onto serverless and generally need to be re-architected (e.g. via serverless-aware database connection poolers, or avoiding long-lived connections in favor of per-request ones).
+
+### When to Use (and Avoid) Serverless
+
+- **Avoid** for latency-sensitive, user-facing critical paths (banking, payments) where cold starts are unacceptable; long-running operations; and workloads requiring many persistent database/WebSocket connections.
+- **Good fit** for infrequent, bursty, or event-triggered work: image/video processing triggered by an upload, queue-message handlers, database-change-triggered pipelines — exactly the kind of workload where paying for 24/7 dedicated infrastructure would otherwise be wasteful.
+- **Overall framing**: serverless is a genuinely useful, currently somewhat over-hyped tool for specific use cases — not a universal replacement for traditional servers. Knowing precisely where it fits (and where it doesn't) is the actual skill, more than adopting it by default.
+
+## Closing Mental Models (Both Parts)
+
+1. **Always start with measurement, not solutions.** Every technique across both parts of this topic is a solution — reaching for one before confirming, with actual data (traces, metrics, logs, load testing), exactly where and why your system is slow is **premature optimization**, and risks confidently "fixing" the wrong problem while the real bottleneck remains untouched.
+1. **Prefer simple solutions — complexity has a real, ongoing cost.** A bigger single server beats horizontal scaling when it's sufficient; proper indexing beats reaching for a cache layer when it's sufficient; a monolith beats microservices when it's sufficient. Every added component is one more thing that can fail, that needs monitoring, and that needs to be understood by whoever operates the system later. Accept complexity only when simplicity has been genuinely, demonstrably outgrown — not preemptively.
+1. **Scale for the problems you actually have**, with reasonable headroom for growth — not for a hypothetical future scale (most systems never reach "Google scale," and generic advice from a company like Netflix or Google's engineering blog may simply not apply to your system's actual traffic shape).
+1. **Observability is the one deliberate exception to "start simple."** Implement proper logging, metrics, and tracing from day one — this is the rare case where investing "extra" effort early pays for itself continuously, by replacing guesswork with visibility as the system grows and by giving you a genuine head start before problems become urgent.
+1. **Performance and scaling are an ongoing mindset, not a one-time achievement** — much like the security mindset covered separately, this is a discipline built through real experience watching your own specific system struggle, measuring it, and iterating — not something any single video, blog post, or tutorial can hand you as a finished checklist.
+
+## Key Takeaways
+
+- **Statelessness** is the non-negotiable prerequisite for horizontal scaling — every instance must be interchangeable, which means sessions, files, and persistent data must live in externally shared stores (Redis, S3, a managed database), never on an individual instance.
+- **Load balancers** are mandatory infrastructure for horizontal scaling, and the routing algorithm matters — round robin is fine for uniform workloads, but connection-aware algorithms (least connections) handle mixed request costs far better; **health checks** keep traffic away from failed instances automatically.
+- **Database scaling** is harder than application scaling because databases are inherently stateful: **read replicas** trade some consistency (replication lag) for reduced load and lower read latency; **sharding** splits data physically across instances to reduce both query latency and increase total throughput capacity — both are largely automated by modern managed/distributed database providers.
+- **CDNs** exist because of an unavoidable physical constraint (the speed of light through fiber) — placing content (and, via edge computing, some logic) physically near users is the only way to beat geographic latency, on top of the load-reduction and DDoS-mitigation benefits CDNs also provide.
+- **Asynchronous processing** is a cheap, high-value latency win available from day one — any operation whose result doesn't need to be visible to the user instantly (emails, notifications, video/image processing, bulk deletion) is a strong candidate to move off the request's critical path via a background queue.
+- **Microservices solve an organizational scaling problem, not primarily a performance one** — they only make sense for large teams with real independent-scaling or technology-diversity needs, since they trade monolith simplicity for real, ongoing network, debugging, and data-consistency costs.
+- **Serverless** trades always-on infrastructure and capacity-planning risk for pay-per-use pricing and zero server management — at the cost of cold starts, execution time limits, and mandatory statelessness — making it well-suited to bursty/event-driven workloads and poorly suited to latency-critical or long-running ones.
+- Across everything covered in both parts: **measure before optimizing, prefer simplicity until it's genuinely insufficient, scale to your actual traffic rather than a hypothetical one, invest in observability early, and treat performance engineering as an ongoing discipline rather than a checklist to complete once.**

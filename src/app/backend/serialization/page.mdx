@@ -1,0 +1,153 @@
+export const metadata = {
+  title: "Serialization and Deserialization for Backend Engineers",
+  description: "How two machines speaking completely different languages agree on what data means",
+}
+
+# Serialization and Deserialization for Backend Engineers
+
+How two machines speaking completely different languages agree on what data means {{ className: 'lead' }}
+
+## Introduction
+
+Picture the usual setup: a **client** (say, a browser running a JavaScript app — React, Angular, Vue, or plain JS) talking to a **server** running somewhere — localhost, or remote in AWS/GCP/Azure. They communicate over some network protocol — HTTP/REST, gRPC, WebSocket, etc. This series focuses on **HTTP/REST**, since it's still the most common way clients and servers talk.
+
+The client sends an HTTP request (method, URL, headers, body — covered in earlier videos), and the server sends back a response.
+
+### The real question
+
+Here's the interesting problem: the client might be a **JavaScript app**, and the server might be written in **Rust**. JavaScript is dynamically typed and interpreted; Rust is strictly typed and compiled. Their internal data representations have nothing in common.
+
+So when the client sends something like:
+
+```txt
+{ name: "some string" }
+```
+
+...how does a Rust server — running on a totally different machine, written in a totally different language, with totally different internal data types — receive those bytes over a network and correctly reconstruct that data into its own types (e.g. a Rust `struct`)?
+
+That's the problem **serialization and deserialization** solve.
+
+## The OSI Model — Just Enough to Know It's There
+
+Getting the full picture requires acknowledging (without needing to master) the **OSI model** — the stack of layers data passes through when it travels across a network: **Application** layer at the top, all the way down to the **Physical** layer at the bottom (raw electrical/optical signals), with layers like Transport and Network in between (handling things like IP packets, data frames, etc.).
+
+**The important mental model for a backend engineer:**
+
+- At the **Application layer**, you work with structured data — e.g. **JSON**.
+- Below that, the network stack chops it into frames, packets, and eventually raw bits (`0`s and `1`s transmitted as voltage or light signals) — but **none of that is your concern as a backend engineer.**
+- On the receiving end, all those intermediate transformations are reversed, and the **Application layer on the server side sees the same JSON again.**
+
+You can safely treat everything below the Application layer as a black box: client sends JSON → [network magic] → server receives JSON. Going deeper into OSI is genuinely useful general CS knowledge, but it's outside the scope of day-to-day backend work.
+
+## The Core Problem, Restated
+
+Two machines, potentially written in two completely different languages, need to exchange data over a network **in a way that's language-agnostic** — neither side should need to know or care what language the other side is written in.
+
+**The solution:** agree on a **common standard/format** ahead of time. Both sides commit to:
+
+- **Sending:** convert your language's native data structure into the common format before transmitting.
+- **Receiving:** convert the common format back into your language's native data structure once received.
+
+This conversion process, in both directions, is exactly what **serialization** and **deserialization** are:
+
+**Serialization** — converting a language-native data structure into a common, transmittable/storable format.  **Deserialization** — converting that common format back into a language-native data structure.
+
+Put simply: **it's the process of converting data to and from a common format**, so that data survives the trip across languages, machines, and environments — whether that's over a network (transmission) or onto disk (storage — files, databases, caches).
+
+## Picking a Standard: Why JSON
+
+Just like backend has hundreds of technologies for transport (HTTP, WebSocket, gRPC, …) or databases (Postgres, MySQL, MongoDB, DynamoDB, …), there are multiple serialization standards too. This series focuses on whichever option is dominant in the industry, to build a strong practical foundation first.
+
+**Serialization formats split into two broad families:**
+
+| **Family** | **Examples** | **Human-readable?** |
+| --- | --- | --- |
+| **Text-based** | **JSON**, YAML, XML | Yes |
+| **Binary** | Protobuf (Protocol Buffers), Avro | No — compact, machine-optimized |
+
+For HTTP/REST communication, **JSON** is used roughly 80% of the time, making it the clear default to learn deeply first. (Binary formats like Protobuf trade human-readability for smaller payload size and faster parsing — common in gRPC and high-throughput internal service-to-service communication, but out of scope here.)
+
+## JSON — JavaScript Object Notation
+
+The name gives away its origin: **JSON** stands for **JavaScript Object Notation**, and its syntax deliberately mirrors a JavaScript object literal. Despite the name, **JSON is language-agnostic** — every major language has a JSON parser/serializer, and it shows up everywhere: HTTP API payloads, configuration files, log files, and more.
+
+### JSON's rules, precisely
+
+```json
+{
+  "id": 123,
+  "title": "Some Book",
+  "author": "Some Author",
+  "inStock": true,
+  "tags": ["fiction", "bestseller"],
+  "address": {
+    "country": "India",
+    "phoneNumber": 3456
+  }
+}
+```
+
+- The whole thing is wrapped in `{` opening and `}` closing braces.
+- **Keys must be strings, wrapped in double quotes** — no other data type is allowed as a key (unlike JavaScript object literals, which allow unquoted identifier keys).
+- **Values** can be:
+  - a string (double-quoted)
+  - a number
+  - a boolean (`true` / `false`)
+  - an array (`[...]`)
+  - a nested object (`{...}`) — which recursively follows the exact same rules (quoted string keys, same set of allowed value types)
+
+```txt
+null
+```
+
+That's the entire spec, conceptually — a small, strict, recursive grammar, which is precisely what makes it both easy for humans to read and easy for machines to parse reliably across languages.
+
+## Watching JSON Flow in Practice
+
+Revisiting the earlier `POST /api/books` example, but this time focused on the data format, not the routing:
+
+**Request (client → server), the request body):**
+
+```json
+{
+  "id": 123,
+  "title": "Some Title",
+  "author": "Some Author"
+}
+```
+
+- Opening/closing braces ✓
+- All keys double-quoted strings ✓
+- A mix of number and string values ✓
+
+**What happens next, per the mental model above:**
+
+1. The client serializes its in-memory JS object into this JSON text.
+1. It travels down through the OSI layers (frames → packets → bits) — not your concern.
+1. It arrives at the server and is reassembled back up through the layers until, at the Application layer, the server sees **the same JSON text**.
+1. The server **deserializes** that JSON into its own native data structure (a Rust `struct`, a Python `dict`, a Java object — whatever fits the server's language) and runs its business logic on it.
+
+**Response (server → client):**
+
+```json
+{
+  "data": [
+    { "id": 123, "title": "Some Title", "author": "Some Author" },
+    { "id": 124, "title": "Another Book", "author": "Another Author" }
+  ]
+}
+```
+
+Same rules apply: braces, quoted string keys, an array of nested objects. The server **serializes** its internal result set back into this JSON text; the client **deserializes** it back into a JS object/array it can render in the UI.
+
+**The key insight:** regardless of what happens "in the middle" — network frames, IP packets, raw bits — **both endpoints only ever see JSON** at their own Application layer. The intermediary transformations are the network stack's problem, not the backend engineer's.
+
+## Summary
+
+Serialization and deserialization, as a concept, is small — but critical:
+
+- **Serialization** = converting your language-native data into a common, portable format (most often JSON, for HTTP APIs).
+- **Deserialization** = converting that common format back into your language's native data structures on the receiving end.
+- It exists because clients and servers are frequently written in **different languages with incompatible native type systems**, and they need a shared, language-agnostic contract to exchange data reliably.
+- **JSON** dominates HTTP/REST communication (~80% of real-world usage) because it's simple, human-readable, and universally supported — text key-value pairs, strict quoting rules for keys, and a small set of allowed value types (string, number, boolean, array, nested object, null).
+- The same idea — converting to/from a common format — also applies beyond transmission, to **storage** (writing structured data to disk, logs, or a database), which will come up again later in this series.

@@ -11,6 +11,7 @@ import Link from 'next/link'
 import { GridPattern } from '@/components/GridPattern'
 import { Heading } from '@/components/Heading'
 import { BoltIcon } from '@/components/icons/BoltIcon'
+import { BookIcon } from '@/components/icons/BookIcon'
 import { CogIcon } from '@/components/icons/CogIcon'
 import { SquaresPlusIcon } from '@/components/icons/SquaresPlusIcon'
 import { tracks, type Track } from '@/navigation'
@@ -27,6 +28,13 @@ interface Resource {
 }
 
 const appearance: Record<Track['id'], Pick<Resource, 'icon' | 'pattern'>> = {
+  backend: {
+    icon: BookIcon,
+    pattern: {
+      y: 22,
+      squares: [[0, 1]],
+    },
+  },
   java: {
     icon: CogIcon,
     pattern: {
@@ -160,7 +168,7 @@ export function Tracks() {
       <Heading level={2} id="tracks">
         Tracks
       </Heading>
-      <div className="not-prose mt-4 grid grid-cols-1 gap-8 border-t border-zinc-900/5 pt-10 sm:grid-cols-2 xl:grid-cols-3 dark:border-white/5">
+      <div className="not-prose mt-4 grid grid-cols-1 gap-8 border-t border-zinc-900/5 pt-10 sm:grid-cols-2 dark:border-white/5">
         {resources.map((resource) => (
           <Resource key={resource.href} resource={resource} />
         ))}

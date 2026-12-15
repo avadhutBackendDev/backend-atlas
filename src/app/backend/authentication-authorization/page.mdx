@@ -1,0 +1,178 @@
+export const metadata = {
+  title: "Authentication and Authorization for Backend Engineers",
+  description: "Who are you, and what are you allowed to do?",
+}
+
+# Authentication and Authorization for Backend Engineers
+
+Who are you, and what are you allowed to do? {{ className: 'lead' }}
+
+## Introduction
+
+Two questions sit at the heart of this topic, and it pays to keep them sharply separate:
+
+**Authentication** answers: "Who are you?" — establishing an identity for a subject, in a given context (a platform, an OS, a device).  **Authorization** answers: "What can you do?" — once an identity is established, what capabilities/permissions does that identity have in that context?
+
+Every login screen you've ever used is an authentication flow. Every time an app lets you do one thing but blocks another (e.g. "only admins can delete this"), that's authorization. They're related but distinct — you can be authenticated (the system knows who you are) and still not be authorized to perform a specific action.
+
+## A Brief History of Authentication
+
+Understanding why modern authentication looks the way it does is easier once you see the chain of problems each era was solving.
+
+| **Era** | **Mechanism** | **Underlying principle** | **What it solved / broke** |
+| --- | --- | --- | --- |
+| Pre-industrial societies | Personal recognition — a trusted figure (e.g. a village elder) vouches for someone; deals sealed with a handshake | Implicit trust between humans | Worked at small scale; **couldn't scale** beyond people who knew each other |
+| Medieval period | Wax seals — a unique physical pattern attached to documents | **Something you have** (possession) | First widely-adopted authentication token; but seals could be **forged** — the first recorded authentication bypass attacks, which pushed thinking toward watermarks and encoded trade documents |
+| Industrial Revolution | Telegraph operators using pre-agreed passphrases | **Something you know** (a shared secret) | A static, memorized secret — an early form of the password |
+| 1961, MIT Project MAC (CTSS) | First multi-user computer passwords | Digital "something you know" | Enabled multiple users on one machine — but passwords were stored in **plaintext**, and someone printing the password file exposed the flaw. This is the origin of secure password storage (hashing) |
+| 1970s | Diffie–Hellman key exchange; Kerberos | **Asymmetric cryptography** (public/private key pairs); ticket-based auth via a trusted third party | Let two parties establish a shared secret over an untrusted channel — the backbone of essentially all modern auth protocols (PKI). Kerberos's tickets are a direct precursor to modern token-based auth |
+| 1990s | Multi-factor authentication (MFA) | Combines **something you know** + **something you have** + **something you are** | Plain username/password wasn't resilient enough against brute-force and dictionary attacks. Biometrics (fingerprints, retina scans) added "something you are" — powerful, but introduced its own problems (false positives/negatives, template security) |
+| 21st century | OAuth 2.0, JWTs, Zero Trust architecture, passwordless auth (e.g. WebAuthn/FIDO2) | Advanced, API- and cloud-native frameworks | Cloud computing, mobile devices, and API-first architectures outgrew everything before this point |
+| Emerging / future | Decentralized identity (blockchain-based), behavioral biometrics, post-quantum cryptography | New trust models; cryptography resistant to quantum computing | Still early-stage. **Post-quantum cryptography** matters because today's asymmetric algorithms (RSA, etc.) are secure only because current hardware can't brute-force them — sufficiently powerful quantum computers could break them, so new quantum-resistant algorithms are being developed pre-emptively |
+
+The throughline across all of this: authentication mechanisms keep evolving around the same three fundamental principles — **something you know** (password/PIN), **something you have** (a physical token, a device, a signed key), and **something you are** (biometrics). Modern MFA is just combining more than one of these at once.
+
+## Three Building Blocks You'll See Everywhere: Sessions, JWTs, Cookies
+
+Before getting into authentication types, it's worth understanding these three components individually — they combine in different ways across almost every authentication flow you'll build or debug.
+
+### Sessions
+
+HTTP is, by design, **stateless** — every request is treated as an isolated interaction with no memory of previous ones (see the earlier video on HTTP). That was fine for the early, mostly-static web. It broke down once the web needed **continuity** — staying logged in across pages, remembering what's in a shopping cart, etc.
+
+**Sessions** are the mechanism that retrofits statefulness onto a stateless protocol:
+
+1. **Creation** — on successful login, the server generates a unique **session ID** and stores it, bundled with relevant user data (role, cart contents, auth status, etc.), in a persistent store — a database, or an in-memory store like **Redis** (chosen for speed).
+1. **Distribution** — the session ID is sent to the client as a **cookie**. Every subsequent request from that browser automatically includes the cookie, so the server can look up the corresponding session data on each request.
+1. **Expiry** — sessions are short-lived by design (e.g. 15 minutes).
+
+Once expired, the flow repeats: re-authenticate, get issued a new session.
+
+**Storage evolution of sessions**, as the web scaled:
+
+- **File-based sessions** — the earliest approach; simple, but didn't scale as user counts grew.
+- **Database-backed sessions** — better scalability, and sessions survive server restarts.
+- **Distributed in-memory stores** (Redis, Memcached) — the modern default; much faster lookups than disk-based databases, and works across distributed server fleets.
+
+### JWTs (JSON Web Tokens)
+
+By the mid-2000s, web applications had become globally distributed, and **stateful sessions started to hurt**:
+
+- **Memory overhead** — storing session data for millions of users at once is expensive.
+- **Replication problems** — in distributed systems, synchronizing session data across servers/regions introduces latency and consistency challenges.
+
+**JWTs** (formalized around 2015) solve this by being **stateless**: instead of the server storing session data and handing the client just an ID, the token itself carries the data — self-contained, base64-encoded, and cryptographically signed.
+
+**Anatomy of a JWT** — three base64-encoded parts joined by dots:
+
+```txt
+<header>.<payload>.<signature>
+```
+
+- **Header** — metadata about the token itself, notably the **signing algorithm** used.
+- **Payload (claims)** — the actual data. Common conventional fields:
+  - `sub` — the subject, typically the user's ID
+  - `iat` — "issued at," when the token was created
+  - other custom fields — name, role, permissions, etc.
+- **Signature** — generated using a secret key the server holds. This is what makes the token **tamper-evident**: if anyone modifies the header or payload without the secret, re-verifying the signature will fail, and the server rejects the token as invalid.
+
+**Why JWTs took off:**
+
+- **Statelessness** — no server-side storage cost; the server just verifies the signature and reads the claims.
+- **Scalability** — in a microservices/distributed setup, a JWT signed with a shared secret can be verified by any server holding that secret, without a shared session store. (A cookie tied to one domain doesn't transfer this way across independent services the same way.)
+- **Portability** — compact, URL-safe, base64-encoded strings that can be passed in headers, query params, or (with caution) storage.
+
+**The trade-offs:**
+
+- **Revocation is hard.** Because there's no server-side record, a JWT stays valid until it expires — there's no clean way to invalidate one specific token early. The blunt-force option (rotating the signing secret) invalidates every issued token at once, forcing every user to log in again — a serious inconvenience.
+- **Theft is dangerous.** If someone else gets hold of a valid JWT, they can impersonate that user until it expires, with no built-in revocation mechanism.
+
+**The common workaround — a hybrid approach:** keep verifying JWTs statelessly (still no per-request full session lookup), but maintain a lightweight **blacklist** of explicitly revoked tokens in fast storage (Redis, etc.), checked alongside the signature verification. This reintroduces a small amount of statefulness specifically to regain revocation, while keeping most of the stateless benefit.
+
+**Practical guidance:** rolling your own auth from scratch is valuable for learning how these pieces fit together — but for production systems, most teams are better served using a dedicated auth provider (Auth0, Clerk, and similar) unless you have strong reasons and expertise to justify building and securing it yourself. Getting hashing, salting, token rotation, and revocation right — and keeping them right as attacks evolve — is a genuinely deep, ongoing responsibility.
+
+### Cookies
+
+A **cookie** is a small piece of data a server can ask a browser to store on the client's behalf. Two properties make it useful for auth:
+
+1. **Origin-scoped** — a cookie set by one server is only sent back to that same server; other servers/sites can't read it.
+1. **Auto-attached** — once set, the browser automatically includes that cookie on every subsequent request to that server, with no extra code needed on the client side.
+
+That combination is exactly what session-based (and often JWT-based) authentication rely on: after a successful login, the server sets a cookie containing a session ID or a JWT; from then on, every request automatically carries it, letting the server re-identify the user without the client having to manually attach anything.
+
+Setting the cookie as **`HttpOnly`** means client-side JavaScript can't read its value at all — a meaningful defense against cross-site scripting (XSS) attacks trying to steal a session ID or token straight out of the browser.
+
+## Types of Authentication
+
+### 1. Stateful Authentication
+
+```txt
+Client                                  Server
+  |-- username + password -------------->|
+  |                                       |-- verify credentials
+  |                                       |-- generate session ID
+  |                                       |-- store {sessionId: userData} in Redis/DB
+  |<-- Set-Cookie: sessionId (HttpOnly) --|
+  |                                       |
+  |-- request + Cookie: sessionId ------->|
+  |                                       |-- look up sessionId in Redis/DB
+  |                                       |-- found & valid -> identify user
+  |<-- response --------------------------|
+```
+
+- **Pros:** centralized control — real-time visibility into every active session, and the ability to revoke access or force a logout instantly (just delete the session record). Well suited to typical web applications with moderate traffic and where strict session control matters.
+- **Cons:** scalability requires a shared, low-latency session store across all server instances; operational complexity grows in distributed, multi-region deployments (latency, replication).
+
+### 2. Stateless Authentication (JWT-based)
+
+```txt
+Client                                  Server
+  |-- username + password -------------->|
+  |                                       |-- verify credentials
+  |                                       |-- sign a JWT with secret key
+  |<-- JWT ------------------------------|
+  |                                       |
+  |-- request + Authorization: Bearer <JWT> ->|
+  |                                       |-- verify signature with secret key
+  |                                       |-- extract user info directly from claims
+  |<-- response --------------------------|
+```
+
+- **Pros:** no session-store dependency, so it scales cleanly across distributed servers and microservices; well suited to mobile apps and third-party API integrations where cookies aren't a natural fit.
+- **Cons:** revocation is hard (as covered above) — no clean way to kill one specific token before it naturally expires.
+
+**A practical hybrid:** use **stateful** sessions for your primary browser-based web app (where you want tight, revocable control), and **stateless JWTs** for mobile apps or server-to-server/API consumers (where scalability and simplicity matter more). This plays to each approach's strengths rather than forcing one mechanism everywhere.
+
+### 3. API Key–Based Authentication
+
+API keys solve a **different problem entirely** from the two above: they exist for **machine-to-machine communication**, not human/browser login flows.
+
+**Human-to-machine (client-to-server) interaction:** a person types into a UI, clicks buttons, fills in a login form — every step involves human action, and the resulting session/JWT flow authenticates that person.
+
+**Machine-to-machine interaction:** one server calling another server's API programmatically, with no human in the loop at request time. Example: your backend receives a user's request to "summarize this text," and your server calls an LLM provider's API to do the actual summarization — that outbound call from your server to their server is machine-to-machine.
+
+**How API keys work in practice:**
+
+1. Generate a cryptographically random key via the provider's dashboard/UI (a one-time, human action).
+1. Store that key securely (typically an environment variable / secrets manager) in the calling server.
+1. Attach the key to every request (commonly via a header) instead of running a login flow each time.
+1. The receiving server uses the key to identify the caller, enforce quotas/permissions, and track usage/billing.
+
+**Why API keys, specifically, for this use case:**
+
+- **Trivial to generate and revoke** — one click in a dashboard, no login form or password flow involved.
+- **No human interaction required per-request** — ideal when the caller is code, not a person, and needs to authenticate on every call without a UI in the loop.
+- **Fine-grained control** — providers can scope a key to specific permissions, rate limits, and expiry dates.
+
+## Key Takeaways
+
+- **Authentication = "who are you?"**; **authorization = "what can you do?"** — related, but answer different questions.
+- Authentication's history is a repeating pattern of **something you know / have / are**, each new era solving the scaling or security limits of the previous one — from village elders, to wax seals, to passphrases, to hashed passwords, to asymmetric cryptography, to MFA, to today's API-driven frameworks.
+- **Sessions** retrofit state onto stateless HTTP via a server-stored session ID, handed to the client as a cookie.
+- **JWTs** flip that model: the token is self-contained and cryptographically signed, trading easy revocation for statelessness and distributed-system scalability.
+- **Cookies** are the delivery mechanism that makes both sessions and (often) JWTs work automatically across requests, thanks to origin-scoping and auto-attachment; `HttpOnly` cookies add real protection against JavaScript-based token theft.
+- **Stateful vs. stateless** is a genuine trade-off — control and easy revocation vs. scalability and simplicity — and production systems often use **both**, matched to the client type (browser vs. mobile/API).
+- **API keys** solve a distinct problem: authenticating **machines calling machines**, not humans logging in — no session, no JWT flow, just a long-lived credential scoped to permissions and quotas.
+- For anything beyond a learning exercise, lean on a dedicated **auth provider** rather than hand-rolling the full stack — the ongoing security burden (hashing, salting, rotation, revocation) is substantial and easy to get subtly wrong.
+
+**Note on scope:** this video continues into **OAuth 2.0 and OpenID Connect** as its final major authentication type — that section didn't make it into the source material for this note and is worth covering separately once available, since it's a large enough topic (delegated authorization, third-party login flows, tokens issued by an identity provider rather than your own server) to deserve its own dedicated treatment rather than a rushed summary here.

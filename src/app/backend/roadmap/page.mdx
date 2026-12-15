@@ -1,0 +1,268 @@
+export const metadata = {
+  title: "Roadmap for Backend Engineering from First Principles",
+  description: "A map of the territory: why this series is organized around durable, language-agnostic concepts instead of any one framework",
+}
+
+# Roadmap for Backend Engineering from First Principles
+
+A map of the territory: why this series is organized around durable, language-agnostic concepts instead of any one framework {{ className: 'lead' }}
+
+## Why This Roadmap Exists
+
+Backend engineering is a much wider discipline than building a set of CRUD APIs — it's about building systems that are **reliable, scalable, fault-tolerant, and maintainable**. Someone starting today has no shortage of resources (arguably too many), but no clear way to prioritize them or see how the pieces connect — which is exactly why it commonly takes people years to build a coherent mental model, learning piecemeal through trial and error and scattered advice from other developers.
+
+**The core problem with learning backend development framework-first** (Express, Spring Boot, Ruby on Rails, etc.): you end up viewing every problem through the lens of that specific language and ecosystem, which creates blind spots. If your company later migrates from, say, Ruby on Rails to Go for performance reasons, how much of what you know actually transfers? If your understanding is tied to that framework's abstractions rather than the underlying systems those abstractions sit on top of, the answer is often "not much."
+
+**This series' approach**: build a foundational, language-agnostic understanding of backend systems — drawn from books, and from studying how real open-source codebases actually solve these problems — so the knowledge transfers regardless of which stack you're using on a given day.
+
+Below is the full map of topics this series works through. Where a topic already has its own dedicated, in-depth note in this collection, that's called out — this document is deliberately a **table of contents**, not a replacement for the deep dives themselves.
+
+## 1. How Backend Systems Work — The Big Picture
+
+A first look at how a request actually travels: from a browser, across the network, through firewalls and the internet, to a remote server (e.g. on AWS), and back — establishing a mental model of client-server communication before diving into any one layer of it. (→ see "What is a Backend" note)
+
+## 2. HTTP Protocol (→ video 5, "Understanding HTTP for Backend Engineers")
+
+- Raw HTTP message structure; header categories — request, representational, general, and security headers.
+- HTTP methods (`GET`, `POST`, `PUT`, `DELETE`) — their semantics and when each applies.
+- **CORS** — the CORS flow, and how a simple request differs from a **preflight** request.
+- HTTP response structure and status codes — which code fits which situation.
+- **HTTP caching** — ETags, `max-age`, and related caching headers.
+- HTTP/1.1 vs. HTTP/2 vs. HTTP/3 — what changed and why.
+- **Content negotiation** between client and server.
+- Persistent connections.
+- **Compression** — gzip, deflate, and Brotli (`br`), and which is most commonly used today.
+- Security — SSL/TLS and HTTPS.
+
+## 3. Routing (→ video 6, "What is Routing in Backend")
+
+- How routing maps URLs to server-side logic, and its relationship to HTTP methods.
+- Route components — path parameters, query parameters.
+- Route types — static, dynamic, nested/hierarchical, catch-all/wildcard, and regex-based routes.
+- **API versioning** via routing — techniques, deprecation strategy, and industry best practices.
+- **Route grouping** — benefits for versioning, permissions, and shared middleware.
+- Securing routes, and optimizing route-matching performance.
+
+## 4. Serialization and Deserialization (→ video 7)
+
+- **Serialization**: translating in-memory data into a wire format before sending it over the network. **Deserialization**: translating received wire-format data back into native structures. Together, these are what make interoperability between different systems and languages possible.
+- **Text-based formats** (JSON, XML) vs. **binary formats** (Protocol Buffers/"protobuf") — the performance/readability trade-off: text formats are human-inspectable but slower; binary formats are faster but opaque to a human reading the payload directly.
+- JSON deep dive — data types (strings, numbers, booleans, arrays, objects), handling nested objects/collections, and deserializing into native structures (Python dicts, Go structs, JS objects).
+- Common pitfalls — missing/extra fields, `null` handling, date/timezone serialization issues, and implementing custom serialization logic.
+- **Error handling** — invalid data, type-conversion errors, unknown fields.
+- **Security** — injection risks, the importance of validating before processing deserialized data, and JSON Schema validation.
+- **Performance** — reducing payload size via compression and field elimination; the concrete serialization performance gap between JSON and protobuf.
+
+## 5. Authentication and Authorization (→ video 8)
+
+- **Stateful vs. stateless authentication**; basic auth, bearer token auth, sessions, JWTs, cookies.
+- **OAuth** and **OpenID Connect**, deep dive.
+- API keys, multi-factor authentication, password salting/hashing, and other cryptographic techniques.
+- Authorization models — **ABAC** (attribute-based), **RBAC** (role-based), **ReBAC** (relationship-based) access control.
+- Security best practices — securing cookies, mitigating CSRF/XSS/MITM, audit logging (recording auth events for monitoring failed logins, privilege escalation, and sensitive-resource access).
+- **Obfuscating** authentication-related error messages to avoid leaking information to attackers; consistency across failure modes (rate limiting, account lockout).
+- **Timing attacks** — an attacker can infer valid usernames from response-time differences (e.g. a wrong-password check that runs a hashing routine takes measurably longer than a wrong-username check that short-circuits) — worth defending against even though exploiting it is difficult in practice.
+
+## 6. Validation and Transformation (→ video 9)
+
+- **Validation types**: syntactic (is this a valid email/phone/date format?), semantic (a birth date can't be in the future; age must fall in a sane range), and type validation (is this actually a string/integer/array/object?).
+- **Client-side vs. server-side validation** — client-side improves UX with instant feedback; server-side is the actual security boundary, since it's the true gateway to business logic, and must never be skipped just because client-side checks exist.
+- **Failing fast** — reject invalid input early to avoid wasted downstream processing.
+- **Transformation** — type casting (e.g. a path/query parameter arrives as a string but needs to become a number), date-format normalization.
+- **Normalization** — lowercasing emails, trimming whitespace, adding a country code to a phone number.
+- **Sanitization** — cleaning user-submitted strings to prevent injection attacks.
+- **Complex validation logic** — cross-field relationships (password vs. confirm-password matching), conditional validation (a "partner name" field required only when "married" is true), and chained validation (lowercase → strip special characters → check length).
+- **Error handling** — meaningful, aggregated error messages for the frontend; obfuscating specifics where needed (e.g. "invalid credentials" instead of "invalid password") for security.
+- Gracefully handling failed transformations (malformed JSON, failed date parsing).
+- Performance trade-offs — returning early, avoiding redundant validation passes.
+
+## 7–9. Middleware, Request Context, and Handlers/Controllers (→ video 10, "Controllers, Services, Repositories, Middlewares and Request Context")
+
+**Middleware:**
+
+- Common use cases; pre-request vs. post-response middleware; **chaining** (each middleware passes control to the next until the final handler is reached).
+- Correct **ordering** (e.g. logging → authentication → validation → routing → error handling) and why order matters.
+- The `next()` function, early-exit patterns, and short-circuiting the pipeline (e.g. handling a 404 before reaching the route handler).
+- Common middleware categories — security headers (`X-Content-Type-Options`, `Strict-Transport-Security`, Content-Security-Policy), CORS headers, CSRF protection, rate limiting, authentication, logging/observability, centralized error handling, response compression, and body-parsing (JSON, URL-encoded forms, multipart form data for file uploads).
+- Performance/scalability — keeping middleware lightweight, and how ordering affects both performance and security.
+
+**Request context:**
+
+- Request-scoped metadata threaded through middleware, controllers, and services — a temporary state valid only for the lifetime of one request.
+- Contents: request metadata (method, URL, headers, query params, body), session/user info (e.g. injected by auth middleware), tracking data (request/trace IDs), and other request-specific data (cache flags, permission checks).
+- Use cases — authentication, rate limiting, tracing, logging.
+- Timeouts and cancellation signals.
+- Best practices — keep it lightweight, clean it up after the request completes (avoid memory leaks), and avoid over-relying on it as a way to pass data between loosely related components.
+
+**Handlers and controllers:**
+
+- The MVC pattern; the distinct responsibilities of handlers/controllers vs. services.
+- Reducing duplicated logic via middleware; centralized error handling in handlers; consistent success/error response formats.
+- Mapping **CRUD operations to HTTP methods and status codes** — `POST` → create (`201 Created` / `400 Bad Request`), `GET` → fetch list/single resource, `PUT`/`PATCH` → update, `DELETE` → remove.
+- Implementing pagination, search, sorting, and filtering.
+- Best practices — strict validation, consistent response formatting, limiting payload size, redacting sensitive fields, proper auth/error handling.
+
+## 10. RESTful Architecture and API Design (→ video 11, "Complete REST API Design")
+
+- Designing APIs around **resources**, sticking to HTTP semantics.
+- Filtering/pagination best practices; versioning approaches (URI, header, query string, media type).
+- Designing with an **OpenAPI spec** in mind from the start; content negotiation; capturing exceptions with meaningful messages.
+- Supporting client-side caching (ETags); optimizing large requests/responses.
+
+## 11. Databases (→ video 12, "Mastering Databases with Postgres")
+
+- Relational vs. non-relational databases, and when each fits.
+- **ACID** properties and the **CAP theorem**.
+- Basic querying and joins; schema design and indexing best practices.
+- Optimization — query optimization, caching, connection pooling.
+- Data integrity — constraints, validation, transactions, and concurrency.
+- **ORMs** — how they work, and the trade-offs of using one vs. writing raw SQL.
+- Database migrations.
+
+## 12. Business Logic Layer (BLL)
+
+- The layered request-cycle model: **presentation layer** (validation, routing, middleware, handlers/controllers — anything touching the user's incoming/outgoing data) → **business logic layer** (core business rules) → **data access layer** (the actual querying/inserting/deleting), with the BLL calling into the data access layer beneath it.
+- Design principles: **separation of concerns**, **single responsibility**, **open/closed**, **dependency inversion**.
+- BLL components — services, domain models (core entities like `User` or `Order`), business rules, and business-level validation logic.
+- Service-layer design best practices, and how errors should propagate from the service layer up to the presentation layer.
+
+## 13. Caching (→ video 13, "Caching, the Secret Behind It All")
+
+- Why caching exists, and how it differs from database persistence.
+- Types — memory caching, browser caching, database caching; client-side vs. server-side caching.
+- Strategies — cache-aside, write-through, write-behind (write-back), read-through.
+- Eviction strategies — LRU, LFU, TTL, FIFO.
+- Invalidation — manual, TTL-based, event-based.
+- **Cache levels** — L1 (in-memory), L2 (network/distributed), and hierarchical caching that combines both (hot data in a small, fast L1 cache; colder data in a larger, slower L2 cache).
+- Web-app caching — static assets, API response caching via headers.
+- Database-adjacent caching — e.g. caching the result of an expensive join in Redis.
+- Cache hit/miss ratio, and how to optimize it.
+
+## 14. Transactional Emails
+
+- Common use cases (verification, password reset, receipts, notifications).
+- Anatomy of a transactional email — subject line, preheader, header, main body/content, call-to-action (CTA), footer.
+- Personalizing emails with dynamic parameters.
+
+## 15. Task Queuing and Scheduling (→ video 14, "Task Queues and Background Jobs")
+
+- Use cases — sending emails, image/video processing, third-party API integration (payments, webhooks), offloading heavy batch work (e.g. deleting all of a user's data across many tables without blocking the request).
+- **Scheduling** use cases — database backups, recurring notifications, data sync, periodic maintenance (log/cache cleanup).
+- Task queue components — producer, queue, consumer, broker/backend.
+- Task dependency flows — chained tasks, parent-child relationships, task groups (running multiple tasks concurrently and waiting for all to finish).
+- Error handling and retries; task prioritization and rate limiting (e.g. prioritizing payment processing over sending notifications).
+
+## 16. Elasticsearch (→ video 15, "Full Text Search Using Elasticsearch")
+
+- Why and how it works — **inverted index**, term frequency / inverse document frequency, segments and shards.
+- Use cases — type-ahead search, log analytics, full-text search over user profiles/posts/comments.
+- Creating and managing indexes; search/query types — basic search, full-text search, relevance scoring.
+- Performance tuning — `text` vs. `keyword` fields, analyzers, boosting, pagination.
+- Advanced patterns — filtering, aggregation, fuzzy search.
+- **Kibana** for user-friendly exploration.
+- Best practices — explicit field mappings, right-sizing shard counts, batch indexing, avoiding wildcard queries.
+
+## 17. Error Handling (→ video 16, "Error Handling and Building Fault Tolerant Systems")
+
+- Error types — syntax errors, runtime errors, logical errors.
+- Strategies — fail-safe, fail-fast, graceful degradation, prevention.
+- Practices — catch early, never silently swallow errors, use custom error types, log with stack traces.
+- **Global error handlers**; user-facing error messages that are friendly and actionable.
+- Monitoring/logging tools — Sentry, the ELK stack; alerting via email or Slack.
+
+## 18. Configuration Management (→ video 17, "Production-grade Configuration Management")
+
+- What it is, and how it decouples environment-specific settings from application logic.
+- Use cases — managing per-environment config, safely handling secrets (API keys, DB passwords, certificates), dynamically toggling features without a code change.
+- Config types — static (DB credentials, API endpoints), dynamic (feature flags, rate limits), sensitive (credentials, tokens, secrets).
+- Sources — `.env` files, JSON, YAML; trade-offs of environment variables vs. CLI flags vs. static files.
+
+## 19. Logging, Monitoring, and Observability (→ video 18)
+
+- Distinguishing logging, tracing, monitoring, and observability.
+- Logging types (system, application, access, security) and levels (debug/info/warn/error/fatal); structured vs. unstructured logging.
+- Best practices — centralized logging, log rotation/retention, contextual and meaningful messages, never logging sensitive data (passwords, API keys).
+- Monitoring types — infrastructure, application performance (APM), uptime; tools like Prometheus and Grafana.
+- Alerting — defining thresholds, avoiding alert fatigue by keeping alerts actionable and necessary.
+- **Observability's three pillars** — logs, metrics, traces — plus the security/compliance dimension of log management.
+
+## 20. Graceful Shutdown
+
+- Why it matters — server restarts, cloud autoscaling scale-in events, microservice deployments, long-running jobs.
+- Mechanics — signal handling (`SIGTERM`, `SIGINT`, `SIGKILL`).
+- The shutdown sequence: capture the signal → stop accepting new requests → let in-flight requests complete → close external resources (DB connections, open file handles, etc.) → terminate the process.
+
+## 21. Security
+
+- Common attack classes — SQL injection, NoSQL injection, XSS, CSRF, broken authentication, insecure deserialization.
+- Secure design principles — least privilege, defense in depth, fail-secure defaults, separation of duties, security by design.
+- Input validation/sanitization, rate limiting, Content Security Policy, CORS, same-site cookies, and the importance of monitoring security-relevant events.
+
+## 22. Scaling and Performance
+
+- Performance metrics — response time, resource utilization; identifying bottlenecks.
+- Database optimization — avoiding the **N+1 query problem**, proper use of joins, lazy loading where appropriate.
+- Indexing frequently-filtered/searched fields (including foreign keys) to speed up reads.
+- Batch processing to reduce database load on large datasets.
+- Avoiding memory leaks — closing file handles/DB connections, cleaning up after long-running processes.
+- Reducing network overhead via smaller payloads and compression.
+- Performance testing and profiling.
+- Practices — prioritize clear, maintainable code over premature optimization; write modular code so individual pieces can be optimized in isolation; degrade gracefully under load instead of crashing; offload non-critical work (emails, logging) to background tasks/queues.
+
+## 23. Concurrency and Parallelism
+
+- The distinction between the two — **concurrency** helps with I/O-bound work (overlapping waiting time); **parallelism** helps with CPU-bound work (literally running computation simultaneously across cores).
+
+## 24. Object Storage and Large Files
+
+- Use cases for object storage (e.g. AWS S3).
+- Managing large files via **chunking** and **streaming**; multipart file uploads.
+
+## 25. Realtime Backend Systems
+
+- WebSockets, Server-Sent Events (SSE), and pub/sub architecture.
+
+## 26. Testing and Code Quality
+
+- Testing types — unit, integration, end-to-end, functional, regression, performance, load/stress, user acceptance, security testing.
+- **Test-driven development (TDD)**; automating tests in CI/CD.
+- Managing code quality with linting/formatting tools.
+- Quality metrics — **cyclomatic complexity** (counts the number of independent paths through a function's code — a proxy for how hard it is to reason about or fully test) and the **maintainability index** (quantifies how easy code is to maintain based on complexity, lines of code, and related factors).
+
+## 27. The Twelve-Factor App
+
+A set of widely-referenced principles for building portable, scalable SaaS applications — worth its own dedicated treatment given how often it's referenced across the rest of this roadmap (config-as-environment-variables, stateless processes, disposability tying directly into graceful shutdown, etc.).
+
+## 28. OpenAPI Standards
+
+- Why standardize, and the benefits — documentation, automation, and the surrounding tooling ecosystem (Swagger UI, ReDoc, Postman).
+- History — the transition from Swagger to OpenAPI, and the currently active spec versions.
+- Key concepts — API paths, request/response definitions, parameters, schemas.
+- Document structure — metadata, paths, components, security definitions, responses.
+- What's new in OpenAPI 3.0 and 3.1.
+- Best practices — avoiding duplication, sticking to the standard.
+- **API-first development** — writing the OpenAPI spec before writing any implementation code.
+
+## 29. Webhooks
+
+- Use cases — notifications, third-party integrations.
+- **API polling (client-initiated) vs. webhooks (server-initiated push)** — the same use case approached from opposite directions.
+- Key components — webhook URL, event triggers, payload, HTTP method, response handling.
+- Best practices — signature verification, HTTPS, fast responses, retry logic, logging.
+- Testing webhooks locally (e.g. with a tunneling tool like ngrok).
+- Real-world examples — Stripe payment events, GitHub webhooks, Slack/Discord/Twilio integrations.
+
+## 30. DevOps Concepts for Backend Engineers
+
+- Core concepts — continuous integration, continuous delivery, continuous deployment.
+- Practices — infrastructure as code, configuration management, version control.
+- Tooling — containerization with Docker, orchestration with Kubernetes, CI/CD pipelines.
+- Scaling — horizontal vs. vertical scaling.
+- Deployment strategies — blue-green deployment, rolling deployment.
+
+## Key Takeaways
+
+- Backend engineering is bigger than CRUD APIs — it's the discipline of building **reliable, scalable, fault-tolerant, maintainable** systems, and that scope is exactly what this roadmap is structured around.
+- Learning framework-first creates blind spots that don't survive a language/framework switch; learning the underlying, language-agnostic concepts is what actually transfers.
+- The roadmap moves roughly in the order a request itself would: **networking → HTTP → routing → serialization → auth → validation → middleware/context → controllers → REST design → databases → business logic → caching**, then broadens into cross-cutting concerns that apply to the whole system: **background jobs, search, error handling, configuration, observability, graceful shutdown, security, performance, concurrency, storage, realtime, testing, API standards, webhooks, and DevOps.**
+- Several of these topics already have dedicated, in-depth notes in this collection (HTTP, routing, serialization, auth, validation, controllers/services/middleware/context, REST design, databases, caching, task queues, Elasticsearch, error handling, config management, and logging/monitoring/observability) — this document is the index tying them together, not a replacement for any of them.

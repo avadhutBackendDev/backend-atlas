@@ -1,0 +1,162 @@
+export const metadata = {
+  title: "Validations and Transformations for Backend Engineers",
+  description: "A set of rules to keep data honest before it touches your business logic",
+}
+
+# Validations and Transformations for Backend Engineers
+
+A set of rules to keep data honest before it touches your business logic {{ className: 'lead' }}
+
+## Introduction
+
+This topic isn't a deep algorithmic concept — it's a set of **guidelines and discipline** to apply while designing APIs, centered on two goals: **data integrity** and **security**. To see where it fits, it helps to first place it inside a typical backend's layered architecture.
+
+## Where This Fits: The Layered Architecture
+
+A typical backend request flows through three layers:
+
+- **Repository layer** — the bottom layer. Deals directly with the database: connections, queries, inserts, deletes. Could be a relational database, Redis, or any other persistent store.
+- **Service layer** — sits above the repository layer. This is where **business logic** lives: calling one or more repository methods, sending notifications, sending emails, making webhook calls, and so on. A service method typically orchestrates whatever the API call needs to actually do.
+- **Controller layer** — the top layer, the one that actually receives the HTTP request. It calls the relevant service method and returns whatever that service method produces back to the client over HTTP.
+
+**Why the split?** The controller layer is deliberately kept separate so that all the HTTP-specific concerns — status codes to return, expected request/response data shapes, and (as this note is about) validation — live in one place, distinct from the business logic in the service layer and the data-access logic in the repository layer.
+
+**The full path a request takes:**
+
+```txt
+Client → [route matching] → Controller → Service → Repository → Database
+```
+
+## Where Validation and Transformation Happen
+
+**Exactly at the entry point** — right after the route is matched, and **before** any business logic runs. This applies to any incoming data: JSON body payloads, query parameters, path parameters, and headers.
+
+```txt
+Client request → route matching → [VALIDATION & TRANSFORMATION] → Controller logic → Service → Repository
+```
+
+The idea: before the server does anything meaningful with incoming data, confirm that data matches the **exact shape and constraints** the API actually needs — e.g. "the request body must contain a `name` field, and it must be a string between 5 and 100 characters."
+
+## Why Validate at the Entry Point? (The Cost of Skipping It)
+
+Consider what happens **without** this check. A client sends:
+
+```json
+{ "name": 0 }
+```
+
+...where `name` is supposed to be a string. Without validation at the entry point:
+
+1. The malformed payload sails through the controller layer.
+1. The controller calls the service layer, which runs its business logic unaware anything is wrong.
+1. The service layer calls the repository layer to insert a new row — say, into a `books` table.
+1. The database itself has a schema-level constraint — e.g. in
+
+PostgreSQL, the `name` column is typed `TEXT NOT NULL`.
+
+1. The insert executes with a **number** (`0`) where **text** is required. PostgreSQL rejects it — the query fails.
+1. Depending on the server's error handling, the client gets back a generic **500 Internal Server Error** — an unhelpful, poor experience that reveals nothing about what actually went wrong.
+
+**With validation at the entry point**, the same bad payload is caught immediately, before it goes anywhere near the database, and the client gets a clear, actionable **400 Bad Request** with a message like "name must be a string."
+
+**The core principle:** catch structurally invalid data as early as possible, so the rest of the system — service logic, database — never has to deal with unexpected shapes. This keeps the system predictable and prevents obscure failures deep in the call stack.
+
+## Three Types of Validation
+
+These aren't a rigid taxonomy to memorize — they're a useful mental model for the kinds of correctness checks you'll design into an API.
+
+### 1. Syntactic Validation
+
+Checks whether a value **follows the correct structural pattern/format** for its kind of data — independent of whether the underlying meaning makes sense.
+
+- **Email format** — does the string match `local-part@domain.tld` (some prefix, an `@`, a domain, a top-level domain like `.com`/`.org`)?
+- **Phone number format** — does it match an expected pattern (e.g. country code + a fixed number of digits for that country)?
+- **Date format** — does the string match the expected structure (e.g.
+
+`YYYY-MM-DD`)?
+
+Syntactic validation only asks: "Is this shaped like a valid X?" It doesn't ask whether the value is sensible — that's the next category.
+
+### 2. Semantic Validation
+
+Checks whether a **structurally valid value actually makes sense** in context.
+
+- A date of birth like `2026-01-01` might be perfectly well-formatted (passes syntactic validation) — but if today is `2025-11-01`, a future date of birth **doesn't make sense**. Semantic validation catches this.
+- An `age` field with the value `365` is a syntactically valid number, but semantically nonsensical for a human age — a sensible range (say, `1`–`120`) needs to be enforced.
+
+**The distinction, precisely:** syntactic validation asks "is this shaped correctly?"; semantic validation asks "does this value make sense, given what it represents and its relationship to other data (like 'not in the future')?"
+
+### 3. Type Validation
+
+The most basic check: does the value's **data type** match what's expected? Is a given field actually a string, a number, a boolean, an array, or a nested object — matching the API's declared schema? This extends to structure, too — e.g. an array's elements should each satisfy their own expected type (all strings, all numbers, etc.).
+
+**A fourth, less-discussed category worth knowing: cross-field / relational validation** — one field's validity depends on another field's value. Two concrete examples from real forms: a `passwordConfirmation` field must exactly match `password`; or if `married` is `true`, a `partnerName` field becomes required (and can be omitted otherwise). These are still "validation," just operating across multiple fields at once rather than checking one field in isolation — commonly called **conditional** or **cross-field validation**.
+
+## Transformation
+
+**Transformation** is the companion step to validation: converting data into the **shape the server actually needs**, either before validation runs (so validation can succeed on data that's semantically fine but differently formatted) or after (normalizing already-valid data for convenience downstream).
+
+### Why transformation is necessary: the query-parameter problem
+
+Query parameters are **always strings** by default, regardless of what they logically represent. Consider a paginated endpoint:
+
+```txt
+GET /bookmarks?page=2&limit=20
+```
+
+The validation requirement might be: "`page` must be a number, greater than 0 and less than 500; `limit` must be a number, greater than 0 and less than 10,000."
+
+But what actually arrives at the server is:
+
+```txt
+page = "2"    (a string)
+limit = "20"  (a string)
+```
+
+If validation ran directly against these values, it would **fail immediately** on the "must be a number" check — even though `"2"` represents a perfectly valid number. This isn't a client error; it's just how query parameters work.
+
+**The fix:** transform (cast) the string into a number **before** applying the numeric constraints:
+
+```txt
+"2"  --cast--> 2    (number)
+"20" --cast--> 20   (number)
+```
+
+Only after this cast does the range validation (`> 0 and < 500`, etc.) make sense to run.
+
+### Transformation isn't only about type-casting
+
+It also covers **normalization** — reshaping already-valid data for consistency, independent of correctness. Common examples:
+
+- Lowercasing an email address (`Some.User@Example.COM` → `some.user@example.com`) so comparisons/lookups are consistent regardless of how a user typed it.
+- Normalizing a phone number by adding a missing country-code prefix (`5551234567` → `+15551234567`).
+- Reformatting a date string into the server's canonical internal format.
+
+### Why validation and transformation live together in one pipeline
+
+Bundling both into a single **validation & transformation pipeline** at the entry point keeps every rule about incoming data — required fields, type constraints, semantic checks, and any necessary reshaping — in **one place**, instead of scattered across the codebase. Anyone reading that pipeline for a given API can see the complete contract for its input data at a glance.
+
+## Frontend Validation vs. Backend Validation — A Common Mistake
+
+A frequent misconception: assuming that if the frontend already validates a form, the backend doesn't need to validate the same data again. **This is a real security risk**, and the distinction matters:
+
+|  | **Frontend validation** | **Backend validation** |
+| --- | --- | --- |
+| **Purpose** | User experience (UX) — immediate feedback | Security & data integrity |
+| **Enforced by** | Client-side code (can be bypassed) | The server (cannot be bypassed) |
+| **Mandatory?** | No — nice to have | **Yes — always** |
+
+**Why backend validation is non-negotiable:** a server rarely has just one kind of client. A well-behaved web app might run thorough client-side validation — but the same API can also be called directly via tools like Postman/Insomnia, a mobile app, a third-party integration, or a malicious actor crafting raw HTTP requests by hand. **None of those paths go through your frontend's validation code at all.**
+
+**The rule:** design server-side validation to be as strict and specific as the business logic requires — **regardless of what the frontend does or doesn't check.** Frontend validation is a UX convenience layered on top; it is never a substitute for backend validation, because it's trivially bypassed by anyone not using your frontend.
+
+In practice, the two work together: frontend validation catches obvious mistakes instantly and gives a smooth experience; backend validation re-checks everything unconditionally as the actual security and correctness boundary — the one your system's integrity actually depends on.
+
+## Key Takeaways
+
+- Validation and transformation happen at the **entry point** — right after route matching, before any controller/service/repository logic runs.
+- Skipping entry-point validation lets bad data travel deep into the system, where it tends to surface as an opaque **500 error** at the database layer instead of a clear **400 Bad Request** right away.
+- Three core validation types: **syntactic** (is it shaped right?), **semantic** (does the value make sense?), **type** (is it the right data type?) — plus **cross-field/conditional** validation for rules spanning multiple fields.
+- **Transformation** converts data into the format business logic needs — most commonly casting query-parameter strings into numbers/booleans before validating them, but also normalization (lowercasing emails, standardizing phone formats).
+- Validation and transformation are bundled into a single pipeline so every rule about an API's input lives in one place.
+- **Frontend validation is for UX; backend validation is for security and data integrity** — they are not interchangeable, and backend validation must never assume the frontend already did the job, since not every client goes through the frontend at all.

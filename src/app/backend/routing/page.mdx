@@ -1,0 +1,205 @@
+export const metadata = {
+  title: "What is Routing in Backend?",
+  description: "How requests find their way home",
+}
+
+# What is Routing in Backend?
+
+How requests find their way home {{ className: 'lead' }}
+
+## Introduction
+
+In the previous video, **HTTP methods** were the focus — `GET`, `POST`, `PATCH`, `PUT`, `DELETE` — and the idea that they express the **"what"** of a request: the intent or action the client wants performed (fetch, create, update, delete).
+
+**Routing is the "where"** — it expresses which resource that action should apply to. You need to tell the server both:
+
+1. **What** you want to do (the HTTP method), and
+1. **Where** you want to do it (the route / URL path)
+
+**Example:** `GET /users` — the method (`GET`) says "I want to fetch data"; the route (`/users`) says "from the users resource." The server takes the combination of method + route and maps it to a specific **handler** — a set of instructions that runs the business logic, talks to the database if needed, and returns a response.
+
+**Definition:** Routing is the process of **mapping a request's method + URL path to server-side logic (a handler)**.
+
+## Method + Route = A Unique Key
+
+The core mechanic: the server treats **`{METHOD, ROUTE}`** as a composite key.
+
+- `GET /api/books` → maps to "fetch all books" handler
+- `POST /api/books` → maps to "create a new book" handler
+
+Notice the route (`/api/books`) is **identical** in both — what differentiates them is the **method**. The server first checks the method, then the route, and together they form a unique routing key. Two routes with the same path but different methods will never collide, because the method is part of the key.
+
+This is why REST APIs can reuse the same path for multiple operations (`GET`, `POST`, `PATCH`, `DELETE` all on `/api/books`) instead of needing separate paths like `/getBooks`, `/createBook`, etc.
+
+## Static Routes
+
+A **static route** is a fixed, constant path with **no variable parts** — it's always the exact same string, and always maps to the same handler.
+
+- `/api/books` — constant. It never changes shape, regardless of what's actually in the database.
+
+This is the simplest form of routing: an exact string match against the method + path.
+
+## Dynamic Routes (Path Parameters)
+
+A **dynamic route** contains a placeholder segment that can match any value at request time.
+
+**Example:** `GET /api/users/123` — the `123` here represents a specific user's ID. The server needs to extract that value and use it (e.g. to look up that user in the database).
+
+**How servers express this (a near-universal convention):**
+
+```txt
+router.get('/api/users/:id', handler)
+```
+
+- `/api/users/` — the static prefix that must match exactly
+- `:id` — a **dynamic segment** ("route parameter" / "path parameter").
+
+The colon (`:`) prefix marking a dynamic segment is a convention seen across virtually every backend ecosystem — Express (Node.js), Django and FastAPI (Python, though FastAPI uses `{id}`), Spring (Java), Gin (Go), Rails (Ruby) all use some variant of this idea.
+
+When a request like `GET /api/users/123` comes in:
+
+1. The method matches `GET`.
+1. `/api/users/` matches the static prefix.
+1. Whatever remains (`123`) gets bound to the `id` placeholder.
+
+**Important:** route/path parameters are always received as **strings** on the server side — even if the value looks like a number. `123` in the URL arrives as the string `"123"`, not the integer `123`. It's the handler's job to parse/validate/cast it if a number is actually needed.
+
+### Why this matters: readability as a design goal
+
+`GET /api/users/123` reads almost like a sentence: "Get me data, from the users resource, for the user with ID 123." This human-readability is a deliberate goal of REST API design — the URL itself documents what it does.
+
+**Terminology:** this kind of parameter — embedded directly in the path, right after a `/` — is called a **path parameter** or **route parameter**. (Don't confuse it with query parameters, covered next — this is a common point of confusion for newcomers.)
+
+## Query Parameters
+
+**Query parameters** are key-value pairs appended to a URL after a `?`, e.g.:
+
+```txt
+/api/search?query=some+value
+```
+
+### Why they exist
+
+`POST` and `PUT` requests have a **body** — a natural container for sending structured data to the server. But `GET` requests, per REST convention, **don't have a body**. So if a `GET` request needs to carry extra information (a search term, filters, sort order, pagination), where does it go?
+
+You could try cramming it into a path parameter:
+
+```txt
+/api/search/some+value    <- technically possible, but wrong
+```
+
+...but this **breaks the semantic contract** of path parameters. Path parameters are meant to identify a specific resource (like a user ID) — not carry arbitrary, often-optional, often-multi-valued metadata about the request. Overloading them like this defeats the whole purpose of REST's readable, resource-oriented URLs.
+
+**Query parameters solve this**: they're a dedicated, well-understood place for optional key-value metadata on requests — most commonly used with `GET`, since it has no body.
+
+### Common use case: pagination
+
+A paginated `GET /api/books` response typically looks like:
+
+```txt
+{
+  "data": [ /* array of book objects */ ],
+  "meta": {
+    "currentPage": 1,
+    "totalPages": 5,
+    "limit": 20,
+    "total": 100
+  }
+}
+```
+
+- The server returns a **chunk** of data (e.g. 20 books) plus metadata describing the full picture: how many total items exist, how many pages that breaks into, and what page you're currently on.
+- The client uses that metadata to request subsequent pages:
+
+```txt
+GET /api/books?page=2
+```
+
+No query parameter is required for the first request (the server applies sane defaults — e.g. `page=1`), but subsequent requests use query parameters to say "give me page 2 specifically."
+
+Other common uses for query parameters: filtering (`?category=fiction`), sorting (`?sort=price&order=desc`), and search terms (`?q=keyword`).
+
+## Nested Routes
+
+**Nested routing** isn't a distinct "type" of routing mechanically — it's a **convention/practice** that emerges naturally from chaining path parameters and static segments to express hierarchical relationships between resources.
+
+**Example:** `GET /api/users/123/posts/456`
+
+Breaking this down piece by piece, each prefix is itself a valid, independently meaningful route:
+
+| **Route** | **Meaning** |
+| --- | --- |
+| `/api/users` | Static route → all users |
+| `/api/users/123` | Dynamic route → the specific user with ID 123 |
+| `/api/users/123/posts` | Nested → **all posts belonging to** user 123 |
+| `/api/users/123/posts/456` | Nested + dynamic → **one specific post** (456) belonging to user 123 |
+
+Each additional segment narrows the semantic meaning further. This is a direct extension of REST's readability principle: the URL itself expresses a relationship — "posts belonging to this user" — not just a flat list of unrelated identifiers.
+
+Nested routing shows up constantly in any API with even moderate complexity — anywhere resources naturally belong to, or are scoped under, another resource (comments under posts, items under orders, tracks under albums/playlists, etc.).
+
+## Route Versioning & Deprecation
+
+**Route versioning** embeds a version marker directly in the path:
+
+```txt
+/api/v1/products
+/api/v2/products
+```
+
+### Why version routes at all?
+
+Imagine `/api/v1/products` returns:
+
+```json
+{ "data": [{ "id": 1, "name": "Widget", "price": 9.99 }] }
+```
+
+Later, new requirements come in — say, a new client (a mobile app instead of the original web app) needs a differently-shaped response, e.g. `title` instead of `name`:
+
+```json
+{ "data": [{ "id": 1, "title": "Widget", "price": 9.99 }] }
+```
+
+You have two options:
+
+1. **Invent a brand-new route** (`/api/new-products`) — messy, doesn't scale, and doesn't communicate why it's different.
+1. **Version the route** (`/api/v2/products`) — keeps the resource name the same, but clearly signals "this is a new contract for the same resource."
+
+### The benefits of versioning
+
+- **Clear intent** — `v1` vs. `v2` immediately communicates that the response contract has changed, without renaming the resource.
+- **No disruption to the resource's identity** — the resource is still conceptually "products"; only its representation evolved.
+- **A managed migration path** — you can run `v1` and `v2` **side by side**, announce a deprecation timeline for `v1` to consuming teams (frontend engineers, external API clients), give them a window to migrate, and only remove `v1` once everyone has moved to `v2`.
+
+This is the standard, low-risk way to introduce **breaking changes** to an API without breaking every existing client immediately.
+
+In practice, versioning can also live in a header (e.g. `Accept: application/vnd.myapi.v2+json`) instead of the URL path — but path-based versioning (as shown here) is the simplest and most common approach, especially early on.
+
+## Catch-All Routes
+
+A **catch-all route** is the fallback handler that matches when a request doesn't match any defined route.
+
+**Example:** a request to `/api/v3/products`, where no `v3` API exists — there's no handler registered for this path/method combination.
+
+Instead of letting this fall through to a default, unhelpful behavior (e.g. a bare `null` or an unstyled crash), a well-built server defines a **catch-all handler**, typically registered last, after every other real route — commonly expressed as matching everything (`*` / a wildcard):
+
+```txt
+router.all('*', notFoundHandler)
+```
+
+Because route matching is evaluated in order and this is registered last, **any request that didn't match an earlier, more specific route** falls through to it. The handler then responds with something useful — typically a `404 Not Found` and a clear, user-friendly message (e.g. `"This route does not exist"`) instead of silence or a generic crash.
+
+This ties directly back to the **404 status code** from the previous video on HTTP — catch-all routing is how a server actually produces that 404 response in practice.
+
+## Key Takeaways
+
+- **HTTP methods = the "what"** (intent/action); **routing = the "where"** (which resource). Together, `{method, route}` forms a unique key mapped to a handler.
+- **Static routes** — fixed strings, no variability, always resolve the same way.
+- **Dynamic routes / path parameters** (`:id`) — bind a variable segment of the URL to a named value; always arrives as a **string** on the server; used to identify a specific resource.
+- **Query parameters** (`?key=value`) — carry optional metadata on requests that have no body (mainly `GET`); used for pagination, filtering, sorting, search.
+- **Nested routes** — chaining static + dynamic segments to express hierarchical relationships between resources (`/users/:id/posts/:postId`).
+- **Route versioning** (`/v1/`, `/v2/`) — a safe, communicative way to evolve or introduce breaking changes to an API's response contract while giving consumers a migration window before deprecating the old version.
+- **Catch-all routes** — a fallback handler (matched last) that turns
+
+"no matching route" into a clear, user-friendly `404` instead of silent or undefined behavior.

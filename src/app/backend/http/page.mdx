@@ -1,0 +1,309 @@
+export const metadata = {
+  title: "Understanding HTTP for Backend Engineers",
+  description: "Where it all starts — the protocol behind every browser-to-server conversation",
+}
+
+# Understanding HTTP for Backend Engineers
+
+Where it all starts — the protocol behind every browser-to-server conversation {{ className: 'lead' }}
+
+## Introduction
+
+Backend is a massive field — if we tried to cover every component, we'd never finish. So the practical approach is to focus on the ~90% of concepts that show up in almost every real codebase. **HTTP (HyperText Transfer Protocol)** is the first and most fundamental one: it's the medium through which browsers (and other clients) talk to servers, whether to send data or receive it.
+
+There are other protocols clients and servers use (WebSocket, gRPC, MQTT, etc.), but HTTP is by far the most common, so that's the focus here.
+
+Two ideas sit at the heart of HTTP: **statelessness** and the **client-server model**.
+
+## Idea 1: Statelessness
+
+HTTP is a **stateless protocol** — the server has no memory of past interactions.
+
+- Every request must carry **all** the information the server needs to process it: headers, URL, method, body, auth tokens, etc.
+- Once the server responds, it forgets the request existed. A second request from the same client is treated as a brand-new, unrelated event.
+- This also means requests are **self-contained** — since nothing is remembered, things like authentication tokens or session identifiers must be sent with every request. For example, to fetch a user's profile, the client must attach credentials (a cookie or token) every single time — the server won't "recall" who's asking.
+
+### Why statelessness is a deliberate design choice
+
+- **Simplicity** — the server doesn't need to store or manage session state, which removes a whole category of resource and complexity overhead.
+- **Scalability** — because no server needs to "remember" a client, requests can be freely distributed across many servers (e.g. behind a load balancer). Any server can handle any request.
+- **Resilience** — if a server crashes, no client session is lost, because there was never any session state tied to that specific server in the first place.
+
+Because HTTP itself has no memory, real applications that need continuity (logins, shopping carts, multi-step checkouts) implement **state management on top of HTTP** — cookies, server-side sessions, or tokens (like JWTs). HTTP being stateless doesn't mean applications are stateless; it means the protocol delegates that problem to the application layer.
+
+## Idea 2: The Client-Server Model
+
+Every HTTP interaction has exactly two roles:
+
+- **Client** — typically a browser or an application. It initiates the communication by sending a request, and it's responsible for providing everything the server needs (URL, headers, body, etc.).
+- **Server** — hosts resources (websites, APIs, files) and waits for incoming requests. When one arrives, it processes it and sends back a response — a web page, JSON, an error, a file, etc.
+
+**Key rule:** communication is always initiated by the client. A server never spontaneously pushes an HTTP response without a preceding request (HTTP/2 Server Push is a partial exception, and even that rides on an existing request-response exchange).
+
+Throughout backend work, **HTTP and HTTPS can be treated as interchangeable** in terms of underlying principles — HTTPS is simply HTTP layered over TLS/SSL for encryption and certificate-based trust. The extra security mechanics (TLS handshakes, certificates) border on network engineering and aren't essential to understand deeply as a backend engineer.
+
+## The Transport Layer: Why HTTP Uses TCP
+
+Before any request/response can happen, client and server need a **connection mechanism** — some reliable channel to actually exchange bytes.
+
+- HTTP itself doesn't require a connection-oriented transport — it only requires the transport to be **reliable** (i.e., it must not silently lose messages; if something fails, it should at least report an error).
+- Of the two dominant transport protocols — **TCP** and **UDP** — TCP is the reliable, connection-based one. So in practice, HTTP has traditionally relied on TCP.
+
+This maps onto the classic **OSI model** (7 layers used to reason about networking):
+
+| **Layer** | **Name** | **Relevance to backend engineers** |
+| --- | --- | --- |
+| 7 | Application | **This is where HTTP lives** — the layer backend engineers work in daily |
+| 4 | Transport | TCP / UDP — connection & reliability |
+| 3 | Network | IP addressing/routing |
+| 1-2 | Physical / Data Link | Wires, frames — pure network engineering |
+
+As backend engineers, day-to-day work happens almost entirely at **Layer 7 (Application)**. Things like the TCP 3-way handshake or TLS negotiation live further down and are more network-engineering territory — good to be aware of, but a rabbit hole if over-explored here. The one thing worth remembering: before any HTTP request is sent, a TCP connection is established underneath it (typically via a 3-way handshake).
+
+## The Evolution of HTTP
+
+| **Version** | **Key idea** | **What it fixed** |
+| --- | --- | --- |
+| HTTP/1.0 | New TCP connection per request | Simple, but slow — connection setup/teardown overhead on every single request |
+| HTTP/1.1 | **Persistent connections**, chunked transfer encoding, better caching | Multiple requests/responses reuse the same TCP connection |
+| HTTP/2 | **Multiplexing** over a single connection, binary framing (not text), header compression (HPACK), server push | Many requests in parallel over one connection; smaller headers |
+| HTTP/3 | Built on **QUIC** (a transport protocol over **UDP**, not TCP) | Faster connection setup, reduced latency, better packet-loss handling, multiplexing without head-of-line blocking (still an issue in HTTP/2) |
+
+**Head-of-line blocking** (worth knowing): in HTTP/2, if one stream's packet is lost, TCP forces all multiplexed streams on that connection to wait for retransmission — one slow/lost packet stalls everything sharing the connection. QUIC (HTTP/3) solves this because each stream's loss recovery is independent.
+
+The takeaway for application-layer work: client and server establish some kind of connection, and messages flow over it. The version-specific mechanics matter more if you're doing infra/performance work.
+
+## Anatomy of an HTTP Message
+
+An HTTP **request** is sent by the client; a **response** is sent by the server, back to the client.
+
+**Request message — structure:**
+
+```txt
+<METHOD> <Resource URL> <HTTP Version>
+<Header-Name>: <value>
+<Header-Name>: <value>
+...
+(blank line — signals headers are done)
+<Request Body>
+```
+
+**Response message — structure:**
+
+```txt
+<HTTP Version> <Status Code> <Status Text>
+<Header-Name>: <value>
+<Header-Name>: <value>
+...
+(blank line)
+<Response Body>
+```
+
+For example, a request line like `GET /users/42 HTTP/1.1` tells the server: use the GET method, on resource `/users/42`, speaking HTTP/1.1. The `Host` header carries the domain being targeted. Everything after the blank line is the body — the actual payload, if any.
+
+## HTTP Headers
+
+Headers are **key-value pairs** carrying metadata about a request or response — separate from the actual payload (body).
+
+### Why not just put everything in the URL or body?
+
+Think of shipping a parcel. The delivery details (recipient address, phone number, postal code) go **on the outside of the package**, not sealed inside it — because every intermediary handling the parcel (courier, sorting facility, delivery driver) needs to read that metadata without opening the package. If the address were sealed inside, every handler would have to tear it open just to route it.
+
+HTTP headers work the same way: they let intermediaries (proxies, caches, load balancers, the server itself) understand how to handle the message without needing to parse the body.
+
+### Categories of headers
+
+| **Category** | **Purpose** | **Examples** |
+| --- | --- | --- |
+| **Request headers** | Info about the client's environment, preferences, capabilities | `User-Agent` (what kind of client — browser/Postman/mobile app), `Authorization` (credentials, e.g. bearer token), `Accept` (expected response format) |
+| **General headers** | Metadata about the message itself, applies to both requests and responses | `Date`, `Cache-Control` (`no-cache`, `max-age`), `Connection` (keep-alive/close) |
+| **Representation headers** | Describe the body/payload so it can be correctly interpreted | `Content-Type` (JSON/HTML/etc.), `Content-Length` (size in bytes), `Content-Encoding` (gzip/deflate), `ETag` (unique version identifier, used for caching) |
+| **Security headers** | Control security-related browser behavior | `Strict-Transport-Security` (HSTS — forces HTTPS, blocks downgrade attacks), `Content-Security-Policy` (restricts allowed script/style/image sources, mitigates XSS), `X-Frame-Options` (blocks iframe embedding, mitigates clickjacking), `X-Content-Type-Options` (blocks MIME-type sniffing), `Set-Cookie` with `HttpOnly`/`Secure` flags (cookie can't be read by JS, only sent over HTTPS) |
+
+### Two big ideas about headers
+
+- **Extensibility** — headers can be added or customized without touching the underlying protocol. A single new header can change how an interaction behaves (content negotiation, security policy, custom app metadata via something like `X-Custom-Header`) without any protocol-level change.
+- **Remote control** — headers let the client influence how the server behaves, and vice versa:
+  - **Content negotiation** — client sends `Accept: application/json` or
+
+`Accept: text/html`; server replies in the requested format.
+
+  - **Caching control** — `Cache-Control`, `Expires` tell the client how long it can reuse a cached response.
+  - **Authentication** — `Authorization` header drives access-control decisions on the server.
+
+## HTTP Methods
+
+Methods express the **intent** of a request — not just "send data" but what kind of action is being requested.
+
+| **Method** | **Intent** | **Has a body?** |
+| --- | --- | --- |
+| `GET` | Fetch data; must not modify anything on the server | No |
+| `POST` | Create a new resource | Yes |
+| `PATCH` | Partially update / append to an existing resource | Yes |
+| `PUT` | **Fully replace** an existing resource | Yes |
+| `DELETE` | Remove a resource | Usually no |
+| `OPTIONS` | Ask the server about its capabilities (used in CORS preflight) | No |
+
+**PATCH vs PUT, precisely:** `PATCH` is a selective/partial update — send only the fields that changed. `PUT` means complete replacement — the body you send becomes the entire new state of the resource, and any field you omit is implicitly cleared/reset. In practice, many developers use `PUT` when they actually mean `PATCH`, which technically violates the semantics. **Rule of thumb: default to `PATCH` unless you specifically need full-replacement semantics.**
+
+### Idempotent vs Non-Idempotent
+
+**Idempotent** = calling the method multiple times with the same input produces the same end result as calling it once.
+
+- `GET` — idempotent. Fetching data repeatedly doesn't change anything.
+- `PUT` — idempotent. Replacing a resource with the same data twice leaves it in the same final state as replacing it once.
+- `DELETE` — idempotent. You can only meaningfully delete a resource once; repeating it doesn't produce a different state (the resource is just "still gone").
+
+**Non-idempotent** = repeating the same request produces a different result each time.
+
+- `POST` — non-idempotent. Submitting "create a note" twice creates **two** separate notes, not one — same request, different outcome each time.
+
+This distinction matters practically: idempotent methods are safe to retry automatically (e.g. on network failure); non-idempotent ones generally aren't — a naive retry of a `POST` can create duplicate records.
+
+### The `OPTIONS` method
+
+Rarely called directly by application code, but shows up constantly in the browser's network tab as a **preflight request** — see CORS below.
+
+## CORS — Cross-Origin Resource Sharing
+
+Browsers enforce the **Same-Origin Policy**: by default, a page served from one origin cannot make requests to a different origin. Two origins differ if the **protocol, domain, or port** differs — e.g. `http://example.com` (frontend) vs `http://api.example.com` (backend) are different origins, and so are `localhost:5173` vs `localhost:3000`.
+
+CORS is the **browser-enforced security mechanism** that lets a server explicitly permit (or deny) cross-origin requests from specific origins. Without it, an attacker's page could otherwise silently make authenticated requests to any API a logged-in user's browser can reach.
+
+There are two flows: **simple requests** and **preflighted requests**.
+
+### Simple Request Flow
+
+Applies when the request uses a "simple" method (`GET`, `POST`, `HEAD`), simple headers only, and a simple content type.
+
+1. Browser automatically attaches an `Origin` header to the outgoing request, identifying where the request came from.
+1. The request reaches the server.
+1. The server checks the `Origin` against its CORS policy.
+1. If allowed, the server's response includes
+
+`Access-Control-Allow-Origin: <client-origin>` (or `*` for "allow any origin").
+
+1. The browser inspects the response for that header:
+   - **Header present & matches (or is `*`)** → browser lets the response through to JavaScript.
+   - **Header missing or mismatched** → browser **blocks** the response from reaching JS and surfaces a CORS error in the console/network tab — even though the server did respond; the browser hides it from the page.
+
+**Important nuance:** CORS failures happen on the client (browser) side, after the server has already processed and responded. The server isn't "blocking" anything — the browser is refusing to hand the response to the calling script.
+
+### Preflighted Request Flow
+
+The browser decides a **preflight is required** if a cross-origin request meets any of these conditions:
+
+1. The method is **not** `GET`, `POST`, or `HEAD` (e.g. `PUT`, `DELETE`,
+
+`PATCH`).
+
+1. The request includes **non-simple headers** (e.g. `Authorization`, or custom headers).
+1. The `Content-Type` is something other than `application/x-www-form-urlencoded`, `multipart/form-data`, or `text/plain` — notably, **`application/json` triggers a preflight.**
+
+Since most modern APIs exchange JSON and use auth headers, **most real-world cross-origin API calls are preflighted.**
+
+**Preflight mechanics:**
+
+1. Before sending the real request, the browser sends an `OPTIONS` request — no body, purely an inquiry — asking things like:
+   - `Access-Control-Request-Method`: "do you support `PUT` for this route?"
+   - `Access-Control-Request-Headers`: "do you support `Authorization` /
+
+`Content-Type`?"
+
+1. If the server handles CORS correctly, it responds (typically `204 No
+
+Content`, since there's nothing to return) with:
+
+  - `Access-Control-Allow-Origin` — which origin(s) are allowed
+  - `Access-Control-Allow-Methods` — which methods are allowed
+  - `Access-Control-Allow-Headers` — which headers are allowed
+  - `Access-Control-Max-Age` — how long (in seconds) the browser can **cache this preflight result**, so it doesn't need to preflight again for a while (saves a round trip per request).
+1. If every condition checks out, the browser fires the **actual** request. Only then does the real data (and its response) travel over the wire.
+1. If the server doesn't return the right headers, the browser blocks the request entirely — it never even sends the real request.
+
+**Mental model:** the simple flow checks CORS after the real response comes back; the preflight flow checks CORS before the real request is even sent, via a throwaway `OPTIONS` round trip.
+
+## HTTP Response Status Codes
+
+Status codes exist so the client can determine the outcome of a request **without inspecting or guessing from the body**. They're a **standardized language** — a `200` means the same thing whether the server is written in Python, Go, Rust, or Node.
+
+Status codes are 3-digit numbers; the **first digit indicates the category**:
+
+| **Range** | **Category** | **Meaning** |
+| --- | --- | --- |
+| 1xx | Informational | Request received, still processing |
+| 2xx | Success | Request succeeded |
+| 3xx | Redirection | Further action (usually a new URL) needed |
+| 4xx | Client Error | Something's wrong with the request |
+| 5xx | Server Error | Something's wrong on the server |
+
+### 1xx — Informational
+
+Rarely encountered day-to-day.
+
+- **100 Continue** — server has seen the headers and is telling the client to go ahead and send the body. Common in large uploads, so the client doesn't send a huge body if the server would reject it based on headers alone.
+- **101 Switching Protocols** — used when upgrading, e.g. HTTP →
+
+WebSocket.
+
+### 2xx — Success
+
+- **200 OK** — the most common; request succeeded, resource/data returned (typical for `GET`).
+- **201 Created** — a new resource was created (typical for `POST`).
+- **204 No Content** — request succeeded, but there's nothing to return (used for CORS preflight responses, and often for `DELETE` — "deleted successfully, nothing more to say").
+
+### 3xx — Redirection
+
+- **301 Moved Permanently** — the resource has permanently relocated to a new URL; future requests should use the new one. Example: renaming a route from `/user` to `/person` while keeping old clients working via a redirect.
+- **302 Found (Temporary Redirect)** — resource is temporarily at a different URL, but the client should keep using the original URL going forward. Example: a short-lived marketing campaign redirect that will be reverted later.
+- **304 Not Modified** — used with conditional `GET` requests (via
+
+`ETag`): tells the client its cached copy is still valid, so it should reuse the cache instead of re-downloading. Core to efficient HTTP caching.
+
+### 4xx — Client Errors
+
+These dominate day-to-day backend work — they signal the client did something wrong.
+
+- **400 Bad Request** — invalid/malformed/illogical data (e.g. expecting a number, got an array).
+- **401 Unauthorized** — authentication is required but missing or invalid (e.g. missing/expired JWT).
+- **403 Forbidden** — the server understood the request and *knows who you are*, but you don't have permission (e.g. User A trying to delete User B's resource).
+- **404 Not Found** — the resource doesn't exist (wrong URL, or it was deleted).
+- **405 Method Not Allowed** — using an HTTP method the resource doesn't support (often a client-side typo — `PATCH` instead of `PUT`, etc.).
+- **409 Conflict** — the request conflicts with current server state (e.g. trying to create a folder with a name that already exists).
+- **429 Too Many Requests** — rate limiting; the client exceeded an allowed request quota (e.g. max 60 requests/second).
+
+**401 vs 403, precisely:** 401 means "I don't know who you are" (or your credentials are invalid/expired). 403 means "I know exactly who you are, and you're not allowed to do this." Mixing these up is a common backend mistake.
+
+### 5xx — Server Errors
+
+Signal that something broke on the server side, not the client's fault.
+
+- **500 Internal Server Error** — a generic catch-all for unexpected failures/unhandled exceptions. Deliberately vague to clients for security reasons (don't leak stack traces or internals).
+- **501 Not Implemented** — the server doesn't support the requested method/functionality yet (but might in the future).
+- **502 Bad Gateway** — typically emitted by a **proxy or load balancer** (e.g. Nginx) when the upstream server it's forwarding to returns an invalid response. Not something you return manually — infrastructure generates this.
+- **503 Service Unavailable** — the service is temporarily down (high load, maintenance); implies "try again later."
+- **504 Gateway Timeout** — similar to 502, but specifically means the upstream server **never responded within the timeout window** (vs. 502 which is an invalid response). E.g. Nginx waited too long for the app server behind it.
+
+## HTTP Caching (Introduction)
+
+**HTTP caching** stores copies of previous responses so they can be reused instead of re-fetched — reducing repeated round trips to the server. This improves load times, saves bandwidth, and reduces server load: if the underlying data hasn't changed, the client can just reuse what it already has instead of the server re-sending it and the client re-downloading it.
+
+This ties directly back to:
+
+- The `ETag` header (a fingerprint/version identifier for a resource)
+- Conditional `GET` requests, and the **304 Not Modified** response — the client says "I have a cached copy with ETag X, has it changed?" and the server replies 304 if not, avoiding re-transmitting the full body.
+
+(This video's browser demo walks through the network tab to show this caching flow in practice — the deeper caching strategies (`Cache-Control` directives like `max-age`, `no-cache`, `must-revalidate`, etc.) are explored further in later parts of the series.)
+
+## Key Takeaways
+
+- HTTP is **stateless** (no memory between requests) and follows a **client-initiates, server-responds** model.
+- HTTP typically rides on **TCP** (reliable, connection-oriented); HTTP/3 is the exception, riding on **QUIC over UDP**.
+- A message = **method/status line + headers + blank line + body**.
+- **Headers** carry metadata separate from the payload — think "shipping label on the outside of the parcel."
+- **Methods express intent**; know your **idempotent** (`GET`, `PUT`,
+
+`DELETE`) vs **non-idempotent** (`POST`) methods.
+
+- **CORS** is a browser-enforced check — simple requests validate after the response arrives; non-simple ones (custom methods, JSON bodies, auth headers) trigger a **preflight `OPTIONS`** check before the real request is sent.
+- **Status codes** are a universal, language-agnostic contract between client and server — know the common ones in each 1xx–5xx bucket cold; they're used constantly in real backend work.

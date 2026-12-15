@@ -1,0 +1,192 @@
+export const metadata = {
+  title: "Complete REST API Design",
+  description: "Turning decades of scattered convention into one standard you stop relitigating",
+}
+
+# Complete REST API Design
+
+Turning decades of scattered convention into one standard you stop relitigating {{ className: 'lead' }}
+
+## Introduction
+
+API design is something a backend engineer spends enormous amounts of time on — and even experienced engineers still get tripped up by recurring questions:
+
+- Should a URL path segment be **plural or singular**?
+- When updating a resource, should you call **`PATCH` or `PUT`**?
+- For a **custom, non-CRUD action** (not a fetch/create/update/delete — just "do this thing"), which HTTP method applies?
+- Which **status code** fits which scenario?
+
+Part of why this confusion persists: the standards behind REST were designed for a very different web than the one that exists today — one dominated by **multi-page applications (MPAs)**, where every navigation was a fresh server round trip. Today's web leans heavily on **single-page applications (SPAs)**, where the browser downloads JavaScript once and handles routing client-side.
+
+This note isn't inventing new rules — it's **extracting a consistent set of guidelines from the existing standard** so API design stops being a source of repeated, avoidable debate, freeing attention for actual business logic. Scope: **REST specifically** (not RPC, not GraphQL — different technologies with different conventions).
+
+## A Brief History: How REST Came to Exist
+
+In **1990**, Tim Berners-Lee started the **World Wide Web** project to share knowledge globally. Within about a year, that effort produced six foundational technologies still in use (in evolved form) today:
+
+1. **URI** (Uniform Resource Identifier)
+1. **HTTP** (the protocol itself)
+1. **HTML** (the markup language — the "skeleton" of a page)
+1. The first **web server**
+1. The first **web browser**
+1. The first **WYSIWYG HTML editor**, built directly into the browser
+
+The web then grew **far faster than anyone had planned for** — enough that the project was, in a real sense, heading toward a breakdown under its own success. The original design hadn't accounted for that scale.
+
+Around **1993**, **Roy Fielding** — co-founder of the Apache HTTP Server project — took on the web's scalability problem directly. He proposed six architectural constraints intended to make the web scale:
+
+| **Constraint** | **What it means** |
+| --- | --- |
+| **Client-Server** | Separate concerns: the client owns UI/UX, the server owns data + business logic. Lets each evolve independently. |
+| **Uniform Interface** | A standardized way for components to communicate. Contains four sub-constraints: resource identification, resource manipulation through representations, self-descriptive messages, and **HATEOAS** (Hypermedia as the Engine of Application State). |
+| **Layered System** | The architecture is organized in hierarchical layers, and each layer can only see the layer immediately below it — enabling load balancers and proxy servers to be inserted transparently, without touching core functionality. |
+| **Cacheable** | Server responses must be explicitly labeled cacheable or not, letting clients cache and reduce server load / improve response times. |
+| **Stateless** | Every request must carry everything the server needs to process it — no server-side memory of prior requests (covered in depth in the HTTP video). This is what lets any server behind a load balancer handle any request. |
+| **Code on Demand** (optional) | The server may temporarily extend client functionality by sending executable code (e.g. JavaScript) to the client. The only optional constraint — flexible, rarely essential. |
+
+Fielding and Berners-Lee later collaborated to formalize these ideas into the specification for **HTTP/1.1**. Then, in **2000**, Fielding named and described this architectural style in his **PhD dissertation** — calling it **REST: Representational State Transfer**. That dissertation is genuinely worth reading directly for any backend engineer wanting the original context behind conventions used industry-wide today.
+
+## Why "REST"? Unpacking the Name
+
+**Representational** — a resource (data/an object) can be **represented** in different formats depending on who's asking. The same underlying `User` resource might be represented as:
+
+- **JSON** for a server-to-server or API-client request
+- **HTML** for a browser rendering a page
+- (Historically also **XML**, though far less common today)
+
+**State** — the current condition/attributes of a resource at a given moment. Example: a shopping cart's state is its items, their quantities, and the running total — this state is what actually moves back and forth between client and server with each request.
+
+**Transfer** — the movement of a resource's representation between client and server, over HTTP, using its defined methods (`GET`, `POST`, `PUT`, `PATCH`, `DELETE`, etc.).
+
+Put together: **REST is an architectural style** where (1) resources can have multiple representations, (2) a resource's state is transferred between client and server via those representations, and (3) the whole system follows the six constraints above to remain scalable.
+
+## Anatomy of a URL
+
+A general web URL breaks down into:
+
+```txt
+https://blog.example.com/posts/42?sort=date#comments
+└─┬──┘ └───────┬───────┘└────┬───┘└────┬───┘└───┬──┘
+ scheme     authority       path    query    fragment
+           (domain/subdomain)     parameters (jump-to
+                                              section)
+```
+
+- **Scheme** — `http` or `https` (encrypted).
+- **Authority / domain** — includes any subdomain.
+- **Path / resource** — the `/`-separated hierarchy of what's being accessed. The `/` itself signals a **hierarchical relationship** between resources (a collection, then a specific member of it, etc.).
+- **Query parameters** — key-value pairs, typically used with `GET` to pass filters/sort options/etc.
+- **Fragment** — scrolls the browser to a specific page section on load.
+
+### The conventional shape of an API URL
+
+Not a hard rule, but a widely-followed industry pattern:
+
+```txt
+https://api.example.com/v1/books
+└─┬──┘ └───────┬──────┘└┬┘└─┬─┘
+ scheme     subdomain  ver  resource
+           (api.*)         (plural!)
+```
+
+**Rule 1 — resource path segments are always plural**, even when fetching a single item:
+
+```txt
+GET /books        <- list all books
+GET /books/:id     <- fetch ONE book — still "books", not "book"
+```
+
+This trips people up: since you're fetching a single book, it feels natural to write `/book/:id`. But the path segment names the **resource type** (the collection this item belongs to), not the cardinality of this particular request — so it stays plural regardless.
+
+**Rule 2 — no spaces or underscores in a URL.** If a human-readable value needs to go in a path (like a book's title), convert it into a **slug** first:
+
+```txt
+"Harry Potter"  --lowercase-->  "harry potter"  --spaces to hyphens-->  "harry-potter"
+ 
+GET /books/harry-potter
+```
+
+Lowercasing avoids case-mismatch issues as the URL travels across different servers, clients, and operating systems that may handle case differently.
+
+## Idempotency — The Concept That Actually Explains Method Choice
+
+**Idempotency**: performing the same action multiple times produces the **same effect** as performing it once. In REST specifically: does repeating an API call change the **side effect** it causes on the server, compared to the first call?
+
+**Important nuance:** idempotency is about side effects caused by this call, not about whether the response content might differ due to unrelated changes (e.g. someone else creating a new book between your two `GET /books` calls). That's irrelevant to idempotency — what matters is whether your call changes server state differently each time you make it.
+
+Walking through each method:
+
+- **`GET` — idempotent.** A fetch causes no server-side change at all, so repeating it a thousand times has the same (zero) effect each time.
+- **`PATCH` / `PUT` — idempotent.**
+  - `PATCH` = partial update — send only the field(s) that changed.
+  - `PUT` = full replacement — send the resource's entire representation; the server replaces the stored instance wholesale.
+  - Either way: sending the same update payload repeatedly leaves the resource in the same final state every time (name goes from `A` → `B` on call one; call two sends `B` again, so it stays `B`). No matter how many times you repeat it, the end state doesn't change further after the first call.
+  - `PUT` and `PATCH` are often used interchangeably in practice — mostly tolerable for internal APIs, but genuinely worth avoiding for **public** APIs, since external integrators reasonably assume you're following the standard semantics, and a mismatch invites confusion.
+- **`DELETE` — idempotent.** The first call deletes the resource. A second call to delete the same (already-gone) resource returns an error (`404 Not Found`) — but causes **no further side effect**; the server state doesn't change again. Repeating it any number of times produces the same (already-deleted) end state and the same error response.
+- **`POST` — the one non-idempotent method.** Used to **create** a new resource. Repeating the same creation payload doesn't update an existing resource — it creates a **new, distinct one** each time (a new book, with a new server-generated ID, even with identical name/description/etc. to a previous one). Call it a thousand times, get a thousand new resources. The side effect is different — and cumulative — with every call.
+
+### `POST` as the catch-all for custom, non-CRUD actions
+
+Some operations simply don't map onto fetch/create/update/delete at all — e.g. **"send an email"**, **"checkout a cart"**, **"reset a password."** These are called **custom actions**. The REST specification deliberately leaves `POST` **open-ended** for exactly this case: whenever an action doesn't fit cleanly into an existing CRUD method, model it as a `POST`.
+
+## Why Bother With Standards At All?
+
+The payoff isn't aesthetic — it's **removing guesswork**. If an API consistently follows REST conventions, another engineer integrating it can correctly predict a huge amount of its behavior — which method implies which side effects, what a 404 vs. a 400 means, whether an operation is safe to retry — **without reading your source code or guessing from trial and error.** Deviating silently (e.g. using `POST` for something that's actually a fetch) breaks that predictability and directly costs integration time, invites bugs, and generates avoidable support requests.
+
+## The API Design Workflow
+
+A practical, ordered process for designing an API interface from scratch:
+
+1. **Start from the UI/UX design** (wireframes — Figma, user stories, etc.), not from code. This traces the full chain: end user → frontend → API → database — and builds an understanding of how users actually relate to the underlying data, before any interface gets designed.
+1. **Identify resources** — as a rule of thumb, the **nouns** that emerge from requirements, wireframes, and stakeholder conversations. (A simplification, not a rigorous formal method — but a reliably useful starting heuristic.)
+
+\> Example: building a project-management SaaS (Jira/Linear-style). \> Working through the wireframes and requirements surfaces nouns like \> **Organization**, **User**, **Project**, **Task**, and **Tag** — each \> becomes a candidate resource.
+
+1. **Design the database schema** from those resources. (Covered in a later video in this series — out of scope here.) For the example above: `organizations`, `projects`, and `tasks` tables.
+1. **Enumerate the actions** each resource needs, typically starting from the standard CRUD template: **C**reate, **R**ead (list-all and get-one are both "read"), **U**pdate, **D**elete. This maps directly onto HTTP methods via the idempotency framework above.
+1. **Design the actual API interface** — routes, payloads, status codes — in a tool like Insomnia or Postman. This step is deliberately scoped to the **interface contract only**: how the API looks and behaves from the outside, not the implementation/business logic behind it.
+
+### Worked example (partial): a project-management platform
+
+For the **Organization** resource, the CRUD action list becomes:
+
+- Create an organization
+- List all organizations
+- Get a single organization
+- Update an organization
+- Delete an organization
+
+The first endpoint designed following this framework:
+
+```txt
+GET https://api.example.com/v1/organizations
+```
+
+- Plural resource name (`organizations`), per the pluralization rule
+- Versioned path (`/v1`)
+- `GET`, matching the "list all, fetch-only, idempotent" semantics established above
+
+**Note on scope:** the transcript available for this note ends right as the demo moves on to design the **create organization** endpoint — the complete worked walkthrough across Organization, Project, and Task (including nested resource routes, exact request/response payload shapes, and per-endpoint status code choices) isn't included here. Extend this note if the remainder of the transcript becomes available.
+
+## Extending the Framework: Status Codes by Operation
+
+Since the method-per-action mapping above is now fully established, it's worth making the standard status-code pairing explicit (consistent with the status-code table from the HTTP video):
+
+| **Action** | **Method** | **Typical success status** | **Idempotent?** |
+| --- | --- | --- | --- |
+| List all | `GET` | `200 OK` | Yes |
+| Get one | `GET` | `200 OK` (`404` if missing) | Yes |
+| Create | `POST` | `201 Created` | No |
+| Full update | `PUT` | `200 OK` (or `204`) | Yes |
+| Partial update | `PATCH` | `200 OK` (or `204`) | Yes |
+| Delete | `DELETE` | `204 No Content` (`404` if already gone) | Yes |
+| Custom action | `POST` | `200 OK` / `202 Accepted` (if async) | No |
+
+## Key Takeaways
+
+- REST isn't an arbitrary rulebook — it emerged specifically to solve the **web's early scalability crisis**, via Roy Fielding's six constraints: client-server, uniform interface, layered system, cacheable, stateless, and (optional) code on demand.
+- The name **REST** decomposes precisely: **Representational** (multiple formats per resource), **State** (a resource's current data, moved between client/server), **Transfer** (that movement, via HTTP).
+- URL convention: **plural resource names always**, even for single-item fetches; **no spaces/underscores** — use lowercase, hyphenated slugs instead.
+- **Idempotency** is the concept that actually explains HTTP method choice: `GET`/`PUT`/`PATCH`/`DELETE` are idempotent (repeating them doesn't change the outcome further); `POST` is the sole non-idempotent method (each call can create something new) — and doubles as REST's designated home for **custom, non-CRUD actions**.
+- Following standards isn't cosmetic — it lets API consumers **predict behavior without reading your source code**, cutting integration time and avoidable confusion.
+- The practical design workflow: **wireframes → identify resources (nouns) → design the DB schema → enumerate CRUD actions per resource → design the interface** (routes, payloads, status codes) — strictly before writing any implementation logic.
