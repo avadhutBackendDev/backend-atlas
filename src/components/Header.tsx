@@ -4,6 +4,10 @@ import Link from 'next/link'
 import { usePathname } from 'next/navigation'
 import { forwardRef } from 'react'
 
+import {
+  LeftSidebarToggle,
+  useLeftSidebarStore,
+} from '@/components/LeftSidebar'
 import { Logo } from '@/components/Logo'
 import {
   MobileNavigation,
@@ -50,6 +54,7 @@ export const Header = forwardRef<
   let { isOpen: mobileNavIsOpen } = useMobileNavigationStore()
   let isInsideMobileNavigation = useIsInsideMobileNavigation()
   let activeTrack = getTrack(usePathname())
+  let sidebarOpen = useLeftSidebarStore((s) => s.isOpen)
 
   let { scrollY } = useScroll()
   let bgOpacityLight = useTransform(scrollY, [0, 72], ['50%', '90%'])
@@ -61,9 +66,9 @@ export const Header = forwardRef<
       ref={ref}
       className={clsx(
         className,
-        'fixed inset-x-0 top-0 z-50 flex h-14 items-center justify-between gap-12 px-4 transition sm:px-6 lg:left-72 lg:z-30 lg:px-8 xl:left-80',
-        !isInsideMobileNavigation &&
-          'backdrop-blur-xs lg:left-72 xl:left-80 dark:backdrop-blur-sm',
+        'fixed inset-x-0 top-0 z-50 flex h-14 items-center justify-between gap-12 px-4 transition-all duration-200 sm:px-6 lg:z-30 lg:px-8',
+        !isInsideMobileNavigation && 'backdrop-blur-xs dark:backdrop-blur-sm',
+        !isInsideMobileNavigation && sidebarOpen && 'lg:left-72 xl:left-80',
         isInsideMobileNavigation
           ? 'bg-white dark:bg-zinc-900'
           : 'bg-white/(--bg-opacity-light) dark:bg-zinc-900/(--bg-opacity-dark)',
@@ -82,7 +87,15 @@ export const Header = forwardRef<
             'bg-zinc-900/7.5 dark:bg-white/7.5',
         )}
       />
-      <Search />
+      <div className="hidden min-w-0 flex-1 items-center gap-4 lg:flex lg:max-w-xl">
+        {!isInsideMobileNavigation && <LeftSidebarToggle />}
+        {!isInsideMobileNavigation && !sidebarOpen && (
+          <Link href="/" aria-label="Home" className="hidden lg:block">
+            <Logo className="h-6" />
+          </Link>
+        )}
+        <Search />
+      </div>
       <div className="flex items-center gap-5 lg:hidden">
         <MobileNavigation />
         <CloseButton as={Link} href="/" aria-label="Home">
