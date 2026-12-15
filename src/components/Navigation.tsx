@@ -4,7 +4,7 @@ import clsx from 'clsx'
 import { AnimatePresence, motion, useIsPresent } from 'framer-motion'
 import Link from 'next/link'
 import { usePathname } from 'next/navigation'
-import { useRef } from 'react'
+import { useEffect, useId, useRef, useState } from 'react'
 
 import { useIsInsideMobileNavigation } from '@/components/MobileNavigation'
 import { useSectionStore } from '@/components/SectionProvider'
@@ -159,68 +159,120 @@ function NavigationGroup({
   let isActiveGroup =
     group.links.findIndex((link) => link.href === pathname) !== -1
 
+  let [isOpen, setIsOpen] = useState(true)
+  let listId = useId()
+
+  // Always reveal the group that contains the current page.
+  useEffect(() => {
+    if (isActiveGroup) {
+      setIsOpen(true)
+    }
+  }, [isActiveGroup])
+
   return (
     <li className={clsx('relative mt-6', className)}>
-      <motion.h2
-        layout="position"
-        className="text-xs font-semibold text-zinc-900 dark:text-white"
-      >
-        {group.title}
+      <motion.h2 layout="position">
+        <button
+          type="button"
+          onClick={() => setIsOpen((open) => !open)}
+          aria-expanded={isOpen}
+          aria-controls={listId}
+          className="group flex w-full items-center justify-between gap-2 pr-3 text-left text-xs font-semibold text-zinc-900 dark:text-white"
+        >
+          {group.title}
+          <ChevronIcon
+            className={clsx(
+              'h-4 w-4 flex-none stroke-zinc-400 transition-transform duration-200 group-hover:stroke-zinc-600 dark:group-hover:stroke-zinc-300',
+              isOpen ? 'rotate-0' : '-rotate-90',
+            )}
+          />
+        </button>
       </motion.h2>
-      <div className="relative mt-3 pl-2">
-        <AnimatePresence initial={!isInsideMobileNavigation}>
-          {isActiveGroup && (
-            <VisibleSectionHighlight group={group} pathname={pathname} />
-          )}
-        </AnimatePresence>
-        <motion.div
-          layout
-          className="absolute inset-y-0 left-2 w-px bg-zinc-900/10 dark:bg-white/5"
-        />
-        <AnimatePresence initial={false}>
-          {isActiveGroup && (
-            <ActivePageMarker group={group} pathname={pathname} />
-          )}
-        </AnimatePresence>
-        <ul role="list" className="border-l border-transparent">
-          {group.links.map((link) => (
-            <motion.li key={link.href} layout="position" className="relative">
-              <NavLink href={link.href} active={link.href === pathname}>
-                {link.title}
-              </NavLink>
-              <AnimatePresence mode="popLayout" initial={false}>
-                {link.href === pathname && sections.length > 0 && (
-                  <motion.ul
-                    role="list"
-                    initial={{ opacity: 0 }}
-                    animate={{
-                      opacity: 1,
-                      transition: { delay: 0.1 },
-                    }}
-                    exit={{
-                      opacity: 0,
-                      transition: { duration: 0.15 },
-                    }}
-                  >
-                    {sections.map((section) => (
-                      <li key={section.id}>
-                        <NavLink
-                          href={`${link.href}#${section.id}`}
-                          tag={section.tag}
-                          isAnchorLink
-                        >
-                          {section.title}
-                        </NavLink>
-                      </li>
-                    ))}
-                  </motion.ul>
+      <AnimatePresence initial={false}>
+        {isOpen && (
+          <motion.div
+            id={listId}
+            key="links"
+            initial={{ height: 0, opacity: 0 }}
+            animate={{ height: 'auto', opacity: 1 }}
+            exit={{ height: 0, opacity: 0 }}
+            transition={{ duration: 0.2, ease: 'easeInOut' }}
+            className="overflow-hidden"
+          >
+            <div className="relative mt-3 pl-2">
+              <AnimatePresence initial={!isInsideMobileNavigation}>
+                {isActiveGroup && (
+                  <VisibleSectionHighlight group={group} pathname={pathname} />
                 )}
               </AnimatePresence>
-            </motion.li>
-          ))}
-        </ul>
-      </div>
+              <motion.div
+                layout
+                className="absolute inset-y-0 left-2 w-px bg-zinc-900/10 dark:bg-white/5"
+              />
+              <AnimatePresence initial={false}>
+                {isActiveGroup && (
+                  <ActivePageMarker group={group} pathname={pathname} />
+                )}
+              </AnimatePresence>
+              <ul role="list" className="border-l border-transparent">
+                {group.links.map((link) => (
+                  <motion.li
+                    key={link.href}
+                    layout="position"
+                    className="relative"
+                  >
+                    <NavLink href={link.href} active={link.href === pathname}>
+                      {link.title}
+                    </NavLink>
+                    <AnimatePresence mode="popLayout" initial={false}>
+                      {link.href === pathname && sections.length > 0 && (
+                        <motion.ul
+                          role="list"
+                          initial={{ opacity: 0 }}
+                          animate={{
+                            opacity: 1,
+                            transition: { delay: 0.1 },
+                          }}
+                          exit={{
+                            opacity: 0,
+                            transition: { duration: 0.15 },
+                          }}
+                        >
+                          {sections.map((section) => (
+                            <li key={section.id}>
+                              <NavLink
+                                href={`${link.href}#${section.id}`}
+                                tag={section.tag}
+                                isAnchorLink
+                              >
+                                {section.title}
+                              </NavLink>
+                            </li>
+                          ))}
+                        </motion.ul>
+                      )}
+                    </AnimatePresence>
+                  </motion.li>
+                ))}
+              </ul>
+            </div>
+          </motion.div>
+        )}
+      </AnimatePresence>
     </li>
+  )
+}
+
+function ChevronIcon(props: React.ComponentPropsWithoutRef<'svg'>) {
+  return (
+    <svg viewBox="0 0 16 16" fill="none" aria-hidden="true" {...props}>
+      <path
+        d="m4.75 6.25 3.25 3.5 3.25-3.5"
+        strokeWidth="1.5"
+        strokeLinecap="round"
+        strokeLinejoin="round"
+      />
+    </svg>
   )
 }
 
@@ -239,7 +291,7 @@ export function Navigation(props: React.ComponentPropsWithoutRef<'nav'>) {
         ))}
         {groups.map((group, groupIndex) => (
           <NavigationGroup
-            key={group.title}
+            key={`${group.links[0]?.href}:${group.title}`}
             group={group}
             className={groupIndex === 0 ? 'md:mt-0' : ''}
           />
