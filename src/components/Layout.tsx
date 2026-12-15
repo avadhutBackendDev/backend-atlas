@@ -1,5 +1,6 @@
 'use client'
 
+import clsx from 'clsx'
 import { motion } from 'framer-motion'
 import Link from 'next/link'
 import { usePathname } from 'next/navigation'
@@ -8,6 +9,7 @@ import { Footer } from '@/components/Footer'
 import { Header } from '@/components/Header'
 import { Logo } from '@/components/Logo'
 import { Navigation } from '@/components/Navigation'
+import { RightPanel, useRightPanelStore } from '@/components/RightPanel'
 import { SectionProvider, type Section } from '@/components/SectionProvider'
 
 export function Layout({
@@ -18,6 +20,7 @@ export function Layout({
   allSections: Record<string, Array<Section>>
 }) {
   let pathname = usePathname()
+  let rightPanelOpen = useRightPanelStore((s) => s.isOpen)
 
   return (
     <SectionProvider sections={allSections[pathname] ?? []}>
@@ -36,10 +39,18 @@ export function Layout({
             <Navigation className="hidden lg:mt-10 lg:block" />
           </div>
         </motion.header>
-        <div className="relative flex h-full flex-col px-4 pt-14 sm:px-6 lg:px-8">
-          <main className="flex-auto">{children}</main>
+        <div
+          className={clsx(
+            'relative flex h-full flex-col px-4 pt-14 transition-[padding] duration-200 sm:px-6 lg:px-8',
+            rightPanelOpen && 'xl:pr-72 2xl:pr-80',
+          )}
+        >
+          <main id="main-content" className="flex-auto">
+            {children}
+          </main>
           <Footer />
         </div>
+        <RightPanel />
       </div>
     </SectionProvider>
   )

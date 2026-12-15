@@ -10,6 +10,7 @@ import {
   useIsInsideMobileNavigation,
   useMobileNavigationStore,
 } from '@/components/MobileNavigation'
+import { RightPanelToggle } from '@/components/RightPanel'
 import { MobileSearch, Search } from '@/components/Search'
 import { ThemeToggle } from '@/components/ThemeToggle'
 import { getTrack, tracks } from '@/navigation'
@@ -106,6 +107,7 @@ export const Header = forwardRef<
         <div className="flex gap-4">
           <MobileSearch />
           <ThemeToggle />
+          <RightPanelToggle />
         </div>
       </div>
     </motion.div>
