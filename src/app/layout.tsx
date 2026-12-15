@@ -32,7 +32,12 @@ export default async function RootLayout({
 
   return (
     <html lang="en" className="h-full" suppressHydrationWarning>
-      <body className="flex min-h-full bg-white antialiased dark:bg-zinc-900">
+      {/* suppressHydrationWarning: browser extensions (e.g. ColorZilla's
+          cz-shortcut-listen) add attributes to <body> before React loads */}
+      <body
+        className="flex min-h-full bg-white antialiased dark:bg-zinc-900"
+        suppressHydrationWarning
+      >
         <Providers>
           <div className="w-full">
             <Layout allSections={allSections}>{children}</Layout>
